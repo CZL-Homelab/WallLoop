@@ -10,6 +10,7 @@ const paths = {
   shield: 'M12 2 4 5v6q0 7 8 11 8-4 8-11V5zM9 12l2 2 4-5',
   repeat: 'm15 3 4 4-4 4M4 12V9a2 2 0 0 1 2-2h13M9 21l-4-4 4-4m11-1v3a2 2 0 0 1-2 2H5',
   fullscreen: 'M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5',
+  pick: 'M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5m8-6v6m-3-3h6',
   power: 'M12 2v10M6.5 5.5a9 9 0 1 0 11 0',
   save: 'M4 3h12l5 5v13H3V3zM8 3v6h7V3M8 21v-7h8v7',
   play: 'M6 4v16l14-8z',

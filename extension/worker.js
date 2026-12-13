@@ -1,5 +1,7 @@
-import { dwell, move, normalize, origins, parsePositions, screenCount } from './playlist.js';
+import { cleanUrl, dwell, move, normalize, origins, parsePositions, screenCount } from './playlist.js';
 import { positionScreen } from './scroll.js';
+import { togglePanel } from './panel.js';
+import { translate } from './strings.js';
 
 const alarm = 'wallloop.tick';
 const storage = chrome.storage.session;
@@ -227,9 +229,123 @@ async function command(player, message) {
   }
 }
 
-chrome.action.onClicked.addListener(() => chrome.runtime.openOptionsPage());
+function openSettings(windowId) {
+  return chrome.tabs.create({ windowId, url: chrome.runtime.getURL('index.html') });
+}
+
+async function addCurrentPage(sender) {
+  const tab = await chrome.tabs.get(sender.tab.id);
+  const url = cleanUrl(tab.url || sender.url);
+  const { origin, hostname } = new URL(url);
+  if (origin !== new URL(sender.url).origin) throw new Error('badUrl');
+  const title = (tab.title || '').trim().replace(/\s+/g, ' ').slice(0, 80) || hostname;
+  const editors = await chrome.runtime.getContexts({
+    contextTypes: ['TAB'], documentUrls: [chrome.runtime.getURL('index.html')],
+  });
+  const editor = editors.find(context => context.windowId === tab.windowId) || editors[0];
+  if (editor) {
+    const accepted = await chrome.runtime.sendMessage({
+      type: 'addPageToDraft', targetTab: editor.tabId, page: { url, title },
+    }).catch(() => false);
+    if (accepted) {
+      await chrome.tabs.update(editor.tabId, { active: true });
+      await chrome.windows.update(editor.windowId, { focused: true });
+      return;
+    }
+  }
+  const token = crypto.randomUUID();
+  const key = 'addPage:' + token;
+  await storage.set({ [key]: { title, url } });
+  try {
+    await chrome.tabs.create({ windowId: tab.windowId, url: chrome.runtime.getURL('index.html#add=' + token) });
+  } catch (error) {
+    await storage.remove(key);
+    throw error;
+  }
+}
+
+async function toolbar(tab) {
+  if (!/^https?:/.test(tab.url || '')) return openSettings(tab.windowId);
+  const { language = navigator.language.startsWith('zh') ? 'zh' : 'en' } = await local.get('language');
+  const keys = ['player', 'dragPlayer', 'idle', 'paused', 'active', 'screens', 'remaining',
+    'play', 'previous', 'next', 'pause', 'resume', 'toggle', 'focus', 'stop', 'settings', 'addCurrent', 'credentials', 'badUrl',
+    'permission', 'loading', 'unavailable', 'badSelector', 'badOverlap', 'noContainer', 'noTarget',
+    'flat', 'redirect', 'closed', 'failed'];
+  const labels = Object.fromEntries(keys.map(key => [key, translate(language, key)]));
+  labels.close = translate(language, 'closePlayer');
+  labels.permission = translate(language, 'panelPermission');
+  try {
+    await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: togglePanel, args: [labels] });
+  } catch {
+    await openSettings(tab.windowId);
+  }
+}
+
+async function panelState() {
+  const { player, problem } = await storage.get(['player', 'problem']);
+  if (!player) return { status: 'idle', canStart: !!(await local.get('config')).config, problem };
+  // The page overlay only needs progress and status, without playlist data.
+  return {
+    status: player.paused ? 'paused' : 'active', problem: player.problem,
+    due: player.due, remaining: player.remaining,
+    page: player.page + 1, pages: player.config.pages.length,
+    screen: player.screen + 1, screens: player.counts[player.page],
+  };
+}
+
+async function panelCommand(action, sender) {
+  if (action === 'settings') return openSettings(sender.tab.windowId);
+  if (action === 'addCurrent') return addCurrentPage(sender);
+  if (action === 'play') {
+    return enqueue(async player => {
+      const { config } = await local.get('config');
+      if (!player && config) await start(config);
+    });
+  }
+  if (['previous', 'next', 'toggle', 'focus', 'stop'].includes(action)) {
+    return enqueue(player => command(player, { type: action }));
+  }
+}
+
+chrome.action.onClicked.addListener(tab => { toolbar(tab).catch(console.error); });
 chrome.alarms.onAlarm.addListener(event => { if (event.name === alarm) tick(); });
 chrome.commands.onCommand.addListener(type => enqueue(player => command(player, { type })));
+chrome.runtime.onConnect.addListener(port => {
+  const { sender } = port;
+  if (port.name !== 'wallloop.panel' || sender?.id !== chrome.runtime.id || !sender.tab
+    || sender.frameId !== 0 || !/^https?:/.test(sender.url || '')) return;
+  let connected = true;
+  let revision = 0;
+  function send(message) {
+    if (!connected) return;
+    try { port.postMessage(message); } catch { /* The page may have closed. */ }
+  }
+  async function update() {
+    const latest = ++revision;
+    try {
+      const state = await panelState();
+      if (latest === revision) send({ state });
+    } catch { send({ error: true }); }
+  }
+  function changed(changes, area) {
+    if ((area === 'session' && (changes.player || changes.problem)) || (area === 'local' && changes.config)) update();
+  }
+  chrome.storage.onChanged.addListener(changed);
+  port.onDisconnect.addListener(() => {
+    connected = false;
+    chrome.storage.onChanged.removeListener(changed);
+  });
+  port.onMessage.addListener(async action => {
+    try {
+      await panelCommand(action, sender);
+      send({ done: true });
+    } catch (error) {
+      const code = ['credentials', 'badUrl'].includes(error.message) ? error.message : 'failed';
+      send({ error: code });
+    }
+  });
+  update();
+});
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (sender.url !== chrome.runtime.getURL('index.html')) return;
   enqueue(player => command(player, message)).then(() => respond(true), () => respond(false));

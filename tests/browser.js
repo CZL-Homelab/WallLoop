@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { appendFile, cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -22,7 +22,7 @@ async function launch(dir) {
     const ui = await context.newPage();
     await ui.goto(new URL('index.html', worker.url()).href);
     await ui.locator('#pages article').first().waitFor({ timeout: 5000 });
-    return { context, ui };
+    return { context, ui, worker };
   } catch (error) {
     await context.close();
     throw error;
@@ -38,12 +38,20 @@ async function until(predicate, message, timeout = 8000) {
   throw new Error(message);
 }
 
+async function importExample(ui) {
+  ui.once('dialog', dialog => dialog.accept());
+  await ui.setInputFiles('#file', 'examples/two-dashboards.json');
+  await until(async () => (await ui.locator('[name=url]').first().inputValue()).includes('example.com'), 'Import failed');
+}
+
 async function editorTest() {
   const { context, ui } = await launch(resolve('extension'));
   try {
     await ui.setViewportSize({ width: 1366, height: 850 });
     await mkdir('test-results', { recursive: true });
-    assert.equal(await ui.locator('#time').innerText(), '06:00');
+    assert.equal(await ui.locator('article').count(), 1);
+    assert.equal(await ui.locator('[name=pagination]').inputValue(), 'auto');
+    assert.ok(!await ui.locator('#fullscreen').isChecked());
     await ui.screenshot({ path: 'test-results/desktop.png', animations: 'disabled' });
     await ui.click('#language');
     await ui.screenshot({ path: 'test-results/zh-CN.png', animations: 'disabled' });
@@ -52,18 +60,20 @@ async function editorTest() {
     assert.ok(await ui.evaluate(() => document.body.scrollWidth <= innerWidth));
     await ui.click('#play');
     await ui.locator('article.error').waitFor({ timeout: 2000 });
+    assert.equal(await ui.evaluate(() => document.activeElement.name), 'url');
+    assert.ok(await ui.locator('article.error .card-problem').isVisible());
     await ui.click('#add');
-    assert.equal(await ui.locator('article').count(), 3);
+    assert.equal(await ui.locator('article').count(), 2);
     await ui.locator('[data-do=up]').last().click();
-    assert.equal(await ui.locator('[name=name]').nth(1).inputValue(), 'Dashboard C');
+    assert.equal(await ui.locator('[name=name]').first().inputValue(), 'Dashboard B');
     await ui.locator('[data-do=remove]').nth(1).click();
-    ui.on('dialog', dialog => dialog.accept());
-    await ui.setInputFiles('#file', 'examples/two-dashboards.json');
-    await until(async () => (await ui.locator('[name=url]').first().inputValue()).includes('example.com'), 'Import failed');
+    await importExample(ui);
     await ui.click('#save');
+    await until(async () => /Saved|已保存/.test(await ui.locator('#notice').innerText()), 'Playlist was not saved');
     await ui.reload();
     assert.equal(await ui.locator('[name=name]').nth(1).inputValue(), 'Dashboard B');
     assert.equal(await ui.locator('#time').innerText(), '06:00');
+    ui.once('dialog', dialog => dialog.accept());
     const downloaded = ui.waitForEvent('download', { timeout: 3000 });
     await ui.click('#export');
     const backup = await downloaded;
@@ -85,6 +95,8 @@ async function playbackTest() {
   const manifest = JSON.parse(await readFile(path, 'utf8'));
   manifest.host_permissions = [origin + '/*'];
   await writeFile(path, JSON.stringify(manifest));
+  // Headless Chromium cannot click browser chrome. Expose the same toolbar handler in this copy.
+  await appendFile(join(folder, 'worker.js'), '\nglobalThis.testToolbar = toolbar;\n');
   const { context, ui } = await launch(folder);
   const state = () => ui.evaluate(async () => (await chrome.storage.session.get('player')).player);
   const command = name => ui.click('[data-command=' + name + ']', { timeout: 3000 });
@@ -102,6 +114,7 @@ async function playbackTest() {
     }, 'Wrong tab or scroll offset on page ' + page + ', screen ' + screen, timeout);
   };
   try {
+    await importExample(ui);
     for (let i = 0; i < 2; i++) {
       await ui.locator('[name=url]').nth(i).fill(origin + (i ? '/b' : '/a'));
       if (!realtime) await ui.locator('[name=durationPerPage]').nth(i).fill('1');
@@ -132,8 +145,9 @@ async function playbackTest() {
     await ui.locator('[name=pagination]').first().selectOption('auto');
     await ui.locator('[name=durationPerPage]').first().fill('15');
     await ui.locator('[name=pagination]').last().selectOption('manual');
+    await ui.locator('.position-text summary').last().click();
     await ui.locator('[name=positions]').last().fill('#panel-2 @ 10\n0px');
-    await ui.locator('article details summary').last().click();
+    await ui.locator('.advanced summary').last().click();
     await ui.locator('[name=container]').last().fill('.scroll-area');
     await ui.locator('[name=refreshInterval]').last().fill('5');
     await ui.click('#fullscreen');
@@ -184,9 +198,207 @@ async function playbackTest() {
   } finally { await context.close(); }
 }
 
+async function pickerTest() {
+  const { context, ui } = await launch(folder);
+  const card = index => ui.locator('#pages article').nth(index);
+  const openPicker = async index => {
+    const opened = context.waitForEvent('page', { timeout: 8000 });
+    await card(index).locator('[data-do=pick]').click();
+    const page = await opened;
+    await page.getByRole('button', { name: 'Capture current view' }).waitFor({ timeout: 8000 });
+    return page;
+  };
+  const capture = page => page.getByRole('button', { name: 'Capture current view' }).click();
+  const scroll = (page, nested, offset) => page.evaluate(([nested, offset]) => {
+    (nested ? document.querySelector('main') : document.scrollingElement).scrollTop = offset;
+  }, [nested, offset]);
+  try {
+    await ui.click('#add');
+    await card(0).locator('[name=url]').fill(origin + '/a');
+    await card(1).locator('[name=url]').fill(origin + '/b');
+    const abandoned = await openPicker(0);
+    await capture(abandoned);
+    await abandoned.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await until(() => abandoned.isClosed(), 'Cancel did not close the preview');
+    assert.equal(await card(0).locator('[name=pagination]').inputValue(), 'auto');
+
+    const navigated = await openPicker(0);
+    await capture(navigated);
+    await navigated.goto(origin + '/b');
+    await until(() => card(0).locator('[data-do=pick]').isEnabled(), 'Navigation left the picker busy');
+    assert.equal(await card(0).locator('[name=pagination]').inputValue(), 'auto');
+    await navigated.close();
+
+    const documentPreview = await openPicker(0);
+    await scroll(documentPreview, false, 275);
+    await capture(documentPreview);
+    await documentPreview.getByRole('button', { name: 'Use these positions' }).click();
+    await until(() => documentPreview.isClosed(), 'Document preview did not close');
+
+    const replacePreview = await openPicker(0);
+    await scroll(replacePreview, false, 245);
+    await capture(replacePreview);
+    await replacePreview.getByRole('checkbox', { name: /Keep the 1 existing views/ }).uncheck();
+    await replacePreview.getByRole('button', { name: 'Use these positions' }).click();
+    await until(() => replacePreview.isClosed(), 'Replacement preview did not close');
+
+    const nestedPreview = await openPicker(1);
+    await scroll(nestedPreview, true, 330);
+    await nestedPreview.getByRole('spinbutton', { name: 'Seconds for this view (optional)' }).fill('12');
+    await capture(nestedPreview);
+    await capture(nestedPreview);
+    await nestedPreview.getByRole('button', { name: 'Undo last capture' }).click();
+    await scroll(nestedPreview, true, 70);
+    await capture(nestedPreview);
+    assert.equal(await nestedPreview.getByRole('status').innerText(), 'Views captured: 2');
+    await nestedPreview.getByRole('button', { name: 'Use these positions' }).click();
+    await until(() => nestedPreview.isClosed(), 'Nested preview did not close');
+
+    const appendPreview = await openPicker(1);
+    assert.ok(await appendPreview.getByRole('checkbox', { name: /Keep the 2 existing views/ }).isChecked());
+    assert.equal(await appendPreview.evaluate(() => document.querySelector('main').scrollTop), 70);
+    await scroll(appendPreview, true, 120);
+    await capture(appendPreview);
+    await scroll(appendPreview, true, 210);
+    await capture(appendPreview);
+    await appendPreview.getByRole('button', { name: 'Use these positions' }).click();
+    await until(() => appendPreview.isClosed(), 'Append preview did not close');
+    const rows = card(1).locator('.position-list li');
+    await rows.nth(2).getByRole('button', { name: 'Move view up' }).click();
+    await rows.nth(3).getByRole('button', { name: 'Remove view' }).click();
+    await rows.nth(1).locator('input').fill('0');
+    await ui.click('#save');
+    assert.ok(await card(1).locator('.card-problem').isVisible());
+    await rows.nth(1).locator('input').fill('9');
+    await ui.setViewportSize({ width: 390, height: 844 });
+    assert.ok(await ui.evaluate(() => document.body.scrollWidth <= innerWidth));
+
+    await ui.click('#save');
+    await ui.reload();
+    assert.equal(await card(0).locator('[name=pagination]').inputValue(), 'manual');
+    assert.equal(await card(0).locator('[name=positions]').inputValue(), '245px');
+    assert.equal(await card(1).locator('[name=positions]').inputValue(), '330px @ 12\n120px @ 9\n70px');
+    assert.equal(await card(1).locator('[name=container]').inputValue(), 'main');
+
+    const waitOffset = (index, screen, offset) => until(async () => {
+      const player = await ui.evaluate(async () => (await chrome.storage.session.get('player')).player);
+      const page = context.pages().find(page => page.url() === origin + (index ? '/b' : '/a'));
+      return page && player?.page === index && player.screen === screen && !player.problem && player.due
+        && await page.evaluate(([nested, offset]) =>
+          (nested ? document.querySelector('main') : document.scrollingElement).scrollTop === offset, [index, offset]);
+    }, `Captured screen ${index}/${screen} did not play at offset ${offset}`);
+    await ui.click('#play');
+    await waitOffset(0, 0, 245);
+    await ui.click('[data-command=next]');
+    await waitOffset(1, 0, 330);
+    const remaining = await ui.evaluate(async () => (await chrome.storage.session.get('player')).player.due - Date.now());
+    assert.ok(remaining > 0 && remaining <= 12000);
+    await ui.click('[data-command=next]');
+    await waitOffset(1, 1, 120);
+    await ui.click('[data-command=next]');
+    await waitOffset(1, 2, 70);
+    console.log('Visual capture, append, reorder, remove, cancel, undo, per-screen timing, saving and playback passed.');
+  } finally { await context.close(); }
+}
+
+async function toolbarTest() {
+  const { context, ui: firstEditor, worker } = await launch(folder);
+  try {
+    const tab = await context.newPage();
+    await tab.goto(origin + '/a');
+    const inspect = await context.newCDPSession(tab);
+    await inspect.send('DOM.enable');
+    const action = () => worker.evaluate(async url => {
+      const [tab] = await chrome.tabs.query({ url });
+      await globalThis.testToolbar(tab);
+    }, tab.url());
+    const panel = tab.locator('[data-wallloop-panel]');
+    const click = async key => {
+      // Chromium's debugger can operate the closed shadow DOM without exposing it to the site.
+      const { root } = await inspect.send('DOM.getDocument', { depth: -1, pierce: true });
+      const { nodeId } = await inspect.send('DOM.querySelector', { nodeId: root.nodeId, selector: '[data-wallloop-panel]' });
+      const { node } = await inspect.send('DOM.describeNode', { nodeId });
+      const { nodeId: control } = await inspect.send('DOM.querySelector', {
+        nodeId: node.shadowRoots[0].nodeId, selector: '[data-control="' + key + '"]',
+      });
+      const { model: { border } } = await inspect.send('DOM.getBoxModel', { nodeId: control });
+      await tab.mouse.click((border[0] + border[4]) / 2, (border[1] + border[5]) / 2);
+    };
+
+    const pageCount = context.pages().length;
+    await action();
+    await panel.waitFor({ state: 'visible', timeout: 5000 });
+    assert.equal(context.pages().length, pageCount);
+    assert.equal(await panel.evaluate(el => el.shadowRoot), null);
+    const initial = await panel.boundingBox();
+    await tab.mouse.move(initial.x + 55, initial.y + 18);
+    await tab.mouse.down();
+    await tab.mouse.move(initial.x - 60, initial.y + 125, { steps: 5 });
+    await tab.mouse.up();
+    const moved = await panel.boundingBox();
+    assert.ok(moved.x < initial.x && moved.y > initial.y);
+    await action();
+    await panel.waitFor({ state: 'hidden', timeout: 5000 });
+    await action();
+    await panel.waitFor({ state: 'visible', timeout: 5000 });
+    assert.deepEqual(await panel.boundingBox(), moved);
+    const opened = context.waitForEvent('page', { timeout: 5000 });
+    await click('settings');
+    const settings = await opened;
+    const editorUrl = firstEditor.url();
+    await settings.waitForURL(editorUrl);
+    assert.ok(await panel.isVisible());
+    await settings.close();
+    await firstEditor.close();
+
+    await tab.bringToFront();
+    const added = context.waitForEvent('page', { timeout: 5000 });
+    await click('addCurrent');
+    const ui = await added;
+    await ui.waitForURL(editorUrl);
+    await until(async () => (await ui.locator('[name=url]').inputValue()) === tab.url(), 'Current URL was not copied into the draft');
+    assert.equal(await ui.locator('[name=name]').inputValue(), 'Dashboard A');
+    await ui.locator('[name=name]').fill('My dashboard');
+    assert.equal(context.pages().filter(page => page.url() === ui.url()).length, 1);
+    await tab.bringToFront();
+    await click('addCurrent');
+    await until(async () => (await ui.locator('#notice').innerText()).includes('already'), 'Duplicate page was not detected');
+    assert.equal(await ui.locator('article').count(), 1);
+    assert.equal(await ui.locator('[name=name]').inputValue(), 'My dashboard');
+    await ui.click('#save');
+    await until(() => ui.locator('#notice').innerText().then(text => text.includes('Saved')), 'Playlist was not saved');
+
+    const state = () => ui.evaluate(async () => (await chrome.storage.session.get('player')).player);
+    await tab.bringToFront();
+    await click('play');
+    await until(async () => (await state())?.due, 'Panel did not start the saved playlist');
+    await tab.bringToFront();
+    await click('toggle');
+    await until(async () => (await state())?.paused, 'Panel did not pause playback');
+    await click('next');
+    await until(async () => (await state())?.screen === 1, 'Panel did not advance playback');
+    await click('stop');
+    await until(async () => !(await state()), 'Panel did not stop playback');
+    await click('close');
+    await panel.waitFor({ state: 'hidden', timeout: 5000 });
+
+    const fallback = context.waitForEvent('page', { timeout: 5000 });
+    await worker.evaluate(async () => {
+      const tab = await chrome.tabs.create({ url: 'about:blank' });
+      await globalThis.testToolbar(tab);
+    });
+    await fallback;
+    await until(() => context.pages().filter(page => page.url() === ui.url()).length === 2,
+      'Toolbar did not open the editor on a restricted page');
+    console.log('Floating controls, adding the current page to a new or existing draft, playback commands and restricted-page fallback passed.');
+  } finally { await context.close(); }
+}
+
 try {
   await editorTest();
   await playbackTest();
+  await pickerTest();
+  await toolbarTest();
   assert.deepEqual(errors, []);
 } finally {
   server.close();

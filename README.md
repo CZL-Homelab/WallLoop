@@ -10,10 +10,10 @@ WallLoop turns long, live dashboards into a rotating display. It opens each URL 
 
 1. [Download the source ZIP](https://github.com/CZL-Homelab/WallLoop/archive/refs/heads/main.zip) and extract it to a folder you plan to keep. Alternatively, clone this repository.
 2. Open `chrome://extensions` in Chrome 120 or later. Enable **Developer mode**, choose **Load unpacked**, and select the **`extension/`** folder containing `manifest.json`. No build tools are needed.
-3. Sign in to your dashboards using the same browser profile. Click the WallLoop toolbar icon to open the editor. Enter the two dashboard URLs, or change the playlist to suit your display.
+3. Sign in to your dashboards using the same browser profile. On a dashboard, click the WallLoop toolbar icon and choose **Add this page** to open the editor with its address and title filled in. **Full settings** opens your current playlist in a new tab.
 4. Choose **Start** and approve access to the sites you recognize. WallLoop saves the playlist and opens a separate playback window. Switch back to the editor to see the countdown or change screens.
 
-The initial template has two empty URLs. The [example JSON](examples/two-dashboards.json) uses placeholder domains. Replace them before playing.
+The editor starts with one blank page using automatic pagination. You can import the [two-dashboard example](examples/two-dashboards.json) and replace its placeholder URLs to try the following playlist.
 
 | Page | Scroll positions | Hold per screen | Subtotal |
 | --- | --- | ---: | ---: |
@@ -28,9 +28,11 @@ With looping enabled, B’s final screen returns to the top of A. For a quick te
 | --- | --- | --- |
 | Fixed count | Spaces the chosen number of stops evenly over the **scrollable distance**. One stop means the top. | You know how many screens you want. Tall pages can have gaps if you choose too few stops. |
 | Automatic | Advances by the visible height minus any overlap. The last stop aligns with the bottom. | You want to cover the full page, even if its height changes. |
-| Positions | Reads one percentage, pixel offset or CSS selector per line. | You want to align panel headings or vary the dwell time for individual screens. |
+| Positions | Plays the views you capture from the live page. | You want to align panel headings or vary the dwell time for individual screens. |
 
-For example, the following positions hold the top for 10 seconds, then use the page default at 800 pixels, then show the element matching `#services` for 45 seconds.
+Enter the page URL and choose **Pick positions visually**. In the preview window, scroll to the view you want and choose **Capture current view**. Leave the seconds field empty to use the page’s default, or enter a time for that view. Choose **Use these positions** to return to the editor. To add more views later, choose **Capture more views**. The picker opens at the last recorded position and keeps existing views by default. Back in the editor, reorder, remove or change the dwell time of individual views before saving or playing.
+
+Captured positions use pixel offsets in the selected scroll area. Under **Edit positions manually** you can also use percentages and CSS selectors. The following settings hold the top for 10 seconds, use the page default at 800 pixels, then show the element matching `#services` for 45 seconds.
 
 ```text
 0% @ 10
@@ -40,7 +42,7 @@ For example, the following positions hold the top for 10 seconds, then use the p
 
 **Grafana and other dashboards.** Open a dashboard directly in the browser. If the outer page stays still, WallLoop looks for a large scrollable area inside the main frame. For an incorrect match, open **Advanced settings** and specify the CSS selector of the scrolling container. Use **Automatic** with some overlap if a fixed header cuts off panel titles. For panels that update themselves, leave whole-page reloading at 0.
 
-**Timing and controls.** Each page can reload independently at intervals of at least 5 seconds. Pause suspends rotation and scheduled reloads. Resuming restarts the reload intervals. The browser may delay background work or suspend a sleeping display. Use the keyboard or the editor to control playback.
+**Timing and controls.** Drag the floating controls by their header to move them. Click the toolbar icon again or use the close button to hide them. On browser pages that block extensions from adding controls, the toolbar icon opens the editor directly. Each page can reload independently at intervals of at least 5 seconds. Pause suspends rotation and scheduled reloads. Resuming restarts the reload intervals. The browser may delay background work or suspend a sleeping display.
 
 | Default shortcut | Action |
 | --- | --- |

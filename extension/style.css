@@ -81,6 +81,24 @@ input::placeholder { color: #81879b; }
 label { display: block; min-width: 0; }
 article label span { display: block; color: #51566d; font-size: 13px; font-weight: 520; margin-bottom: 6px; }
 textarea { height: auto; resize: vertical; font-family: ui-monospace, monospace; }
+.position-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 6px; }
+.position-tools button { border-color: #d8d4fa; color: var(--brand); }
+.position-count { color: var(--muted); font-size: 13px; }
+.position-list { display: grid; gap: 5px; max-height: 320px; overflow-y: auto; margin: 8px 0; padding: 2px; list-style: none; }
+.position-list:empty { display: none; }
+.position-list li {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 8px;
+  padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: #f9fafc;
+}
+.position-list small { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.position-list label span { font-size: 11px; margin-bottom: 1px; }
+.position-list input:not([type=checkbox]) { width: 5.8em; height: 32px; padding: 4px 6px; }
+.position-actions { display: flex; flex-wrap: wrap; }
+.position-actions button { padding: 0 4px; min-height: 30px; }
+.position-actions svg { width: 15px; height: 15px; }
+.card-problem { color: #a53c15; padding: 7px 0; font-size: 13px; }
+article [aria-invalid="true"] { outline: 2px solid #d98264; outline-offset: 1px; }
+.position-text[open] { margin-bottom: 10px; }
 small { display: block; margin: 6px 0; font-size: 12px; color: var(--muted); }
 summary { width: fit-content; color: var(--muted); font-size: 13px; gap: 8px; padding: 5px 0; list-style: none; }
 summary:hover { background: none; }
