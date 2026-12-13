@@ -10,7 +10,7 @@ WallLoop turns long, live dashboards into a rotating display. It opens each URL 
 
 1. [Download the source ZIP](https://github.com/CZL-Homelab/WallLoop/archive/refs/heads/main.zip) and extract it to a folder you plan to keep. Alternatively, clone this repository.
 2. Open `chrome://extensions` in Chrome 120 or later. Enable **Developer mode**, choose **Load unpacked**, and select the **`extension/`** folder containing `manifest.json`. No build tools are needed.
-3. Sign in to your dashboards using the same browser profile. Click the WallLoop toolbar icon to open the editor. Enter the two dashboard URLs, or change the playlist to suit your display.
+3. Sign in to your dashboards using the same browser profile. On a web page, click the WallLoop toolbar icon to open the floating playback controls. Choose **Full settings** to open the editor in a new tab and enter your dashboard URLs.
 4. Choose **Start** and approve access to the sites you recognize. WallLoop saves the playlist and opens a separate playback window. Switch back to the editor to see the countdown or change screens.
 
 The initial template has two empty URLs. The [example JSON](examples/two-dashboards.json) uses placeholder domains. Replace them before playing.
@@ -42,7 +42,7 @@ Captured positions use pixel offsets in the selected scroll area. Under **Edit p
 
 **Grafana and other dashboards.** Open a dashboard directly in the browser. If the outer page stays still, WallLoop looks for a large scrollable area inside the main frame. For an incorrect match, open **Advanced settings** and specify the CSS selector of the scrolling container. Use **Automatic** with some overlap if a fixed header cuts off panel titles. For panels that update themselves, leave whole-page reloading at 0.
 
-**Timing and controls.** Each page can reload independently at intervals of at least 5 seconds. Pause suspends rotation and scheduled reloads. Resuming restarts the reload intervals. The browser may delay background work or suspend a sleeping display. Use the keyboard or the editor to control playback.
+**Timing and controls.** Drag the floating controls by their header to move them. Click the toolbar icon again or use the close button to hide them. On browser pages that block extensions from adding controls, the toolbar icon opens the editor directly. Each page can reload independently at intervals of at least 5 seconds. Pause suspends rotation and scheduled reloads. Resuming restarts the reload intervals. The browser may delay background work or suspend a sleeping display.
 
 | Default shortcut | Action |
 | --- | --- |

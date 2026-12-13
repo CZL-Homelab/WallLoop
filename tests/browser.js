@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { appendFile, cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -22,7 +22,7 @@ async function launch(dir) {
     const ui = await context.newPage();
     await ui.goto(new URL('index.html', worker.url()).href);
     await ui.locator('#pages article').first().waitFor({ timeout: 5000 });
-    return { context, ui };
+    return { context, ui, worker };
   } catch (error) {
     await context.close();
     throw error;
@@ -85,6 +85,8 @@ async function playbackTest() {
   const manifest = JSON.parse(await readFile(path, 'utf8'));
   manifest.host_permissions = [origin + '/*'];
   await writeFile(path, JSON.stringify(manifest));
+  // Headless Chromium cannot click browser chrome. Expose the same toolbar handler in this copy.
+  await appendFile(join(folder, 'worker.js'), '\nglobalThis.testToolbar = toolbar;\n');
   const { context, ui } = await launch(folder);
   const state = () => ui.evaluate(async () => (await chrome.storage.session.get('player')).player);
   const command = name => ui.click('[data-command=' + name + ']', { timeout: 3000 });
@@ -259,10 +261,89 @@ async function pickerTest() {
   } finally { await context.close(); }
 }
 
+async function toolbarTest() {
+  const { context, ui, worker } = await launch(folder);
+  try {
+    const tab = await context.newPage();
+    await tab.goto(origin + '/a');
+    const inspect = await context.newCDPSession(tab);
+    await inspect.send('DOM.enable');
+    const action = () => worker.evaluate(async url => {
+      const [tab] = await chrome.tabs.query({ url });
+      await globalThis.testToolbar(tab);
+    }, tab.url());
+    const panel = tab.locator('[data-wallloop-panel]');
+    const click = async key => {
+      // Chromium's debugger can operate the closed shadow DOM without exposing it to the site.
+      const { root } = await inspect.send('DOM.getDocument', { depth: -1, pierce: true });
+      const { nodeId } = await inspect.send('DOM.querySelector', { nodeId: root.nodeId, selector: '[data-wallloop-panel]' });
+      const { node } = await inspect.send('DOM.describeNode', { nodeId });
+      const { nodeId: control } = await inspect.send('DOM.querySelector', {
+        nodeId: node.shadowRoots[0].nodeId, selector: '[data-control="' + key + '"]',
+      });
+      const { model: { border } } = await inspect.send('DOM.getBoxModel', { nodeId: control });
+      await tab.mouse.click((border[0] + border[4]) / 2, (border[1] + border[5]) / 2);
+    };
+
+    const pageCount = context.pages().length;
+    await action();
+    await panel.waitFor({ state: 'visible', timeout: 5000 });
+    assert.equal(context.pages().length, pageCount);
+    assert.equal(await panel.evaluate(el => el.shadowRoot), null);
+    const initial = await panel.boundingBox();
+    await tab.mouse.move(initial.x + 55, initial.y + 18);
+    await tab.mouse.down();
+    await tab.mouse.move(initial.x - 60, initial.y + 125, { steps: 5 });
+    await tab.mouse.up();
+    const moved = await panel.boundingBox();
+    assert.ok(moved.x < initial.x && moved.y > initial.y);
+    await action();
+    await panel.waitFor({ state: 'hidden', timeout: 5000 });
+    await action();
+    await panel.waitFor({ state: 'visible', timeout: 5000 });
+    assert.deepEqual(await panel.boundingBox(), moved);
+    await ui.locator('[name=url]').first().fill(origin + '/a');
+    await ui.locator('[name=url]').last().fill(origin + '/b');
+    await ui.click('#save');
+    await until(() => ui.locator('#notice').innerText().then(text => text.includes('Saved')), 'Playlist was not saved');
+    const opened = context.waitForEvent('page', { timeout: 5000 });
+    await click('settings');
+    const settings = await opened;
+    await settings.waitForURL(ui.url());
+    assert.ok(await panel.isVisible());
+    await settings.close();
+
+    const state = () => ui.evaluate(async () => (await chrome.storage.session.get('player')).player);
+    await tab.bringToFront();
+    await click('play');
+    await until(async () => (await state())?.due, 'Panel did not start the saved playlist');
+    await tab.bringToFront();
+    await click('toggle');
+    await until(async () => (await state())?.paused, 'Panel did not pause playback');
+    await click('next');
+    await until(async () => (await state())?.screen === 1, 'Panel did not advance playback');
+    await click('stop');
+    await until(async () => !(await state()), 'Panel did not stop playback');
+    await click('close');
+    await panel.waitFor({ state: 'hidden', timeout: 5000 });
+
+    const fallback = context.waitForEvent('page', { timeout: 5000 });
+    await worker.evaluate(async () => {
+      const tab = await chrome.tabs.create({ url: 'about:blank' });
+      await globalThis.testToolbar(tab);
+    });
+    await fallback;
+    await until(() => context.pages().filter(page => page.url() === ui.url()).length === 2,
+      'Toolbar did not open the editor on a restricted page');
+    console.log('Floating controls, drag, toggle, new settings tab, playback commands and restricted-page fallback passed.');
+  } finally { await context.close(); }
+}
+
 try {
   await editorTest();
   await playbackTest();
   await pickerTest();
+  await toolbarTest();
   assert.deepEqual(errors, []);
 } finally {
   server.close();

@@ -6,7 +6,7 @@
   "description": "Rotate live dashboards screen by screen in a dedicated window. Set dwell times, scroll positions and reloads locally.",
   "action": { "default_title": "WallLoop" },
   "icons": { "16": "icons/16.png", "32": "icons/32.png", "48": "icons/48.png", "128": "icons/128.png" },
-  "permissions": ["storage", "scripting", "alarms"],
+  "permissions": ["storage", "scripting", "alarms", "activeTab"],
   "optional_host_permissions": ["https://*/*", "http://*/*"],
   "background": { "service_worker": "worker.js", "type": "module" },
   "options_page": "index.html",
