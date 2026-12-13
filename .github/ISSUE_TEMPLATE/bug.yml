@@ -1,0 +1,27 @@
+name: Bug report
+description: Report a reproducible issue using synthetic data.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This report is public. Please remove real URLs, credentials, dashboard IDs, hostnames and identifying screenshots.
+        For security issues, follow SECURITY.md instead.
+  - type: input
+    id: version
+    attributes:
+      label: WallLoop, browser and OS versions
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Use the local demo or a minimal example with reserved example domains.
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Expected and actual behavior
+    validations:
+      required: true

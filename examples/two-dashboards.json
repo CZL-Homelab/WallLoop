@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "loop": true,
+  "fullscreen": true,
+  "pages": [
+    {
+      "name": "Dashboard A",
+      "url": "https://grafana.example.com/d/example-a/overview?kiosk",
+      "pagination": "fixed",
+      "count": 5,
+      "durationPerPage": 60,
+      "refreshInterval": 0
+    },
+    {
+      "name": "Dashboard B",
+      "url": "https://grafana.example.com/d/example-b/services?kiosk",
+      "pagination": "fixed",
+      "count": 2,
+      "durationPerPage": 30,
+      "refreshInterval": 0
+    }
+  ]
+}

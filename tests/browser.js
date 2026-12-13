@@ -1,0 +1,194 @@
+import assert from 'node:assert/strict';
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { chromium } from 'playwright';
+import { demo } from './demo.js';
+
+const realtime = process.argv.includes('--realtime');
+const { origin, server } = await demo();
+const folder = await mkdtemp(join(tmpdir(), 'wallloop-'));
+const errors = [];
+
+async function launch(dir) {
+  const context = await chromium.launchPersistentContext('', {
+    channel: 'chromium', headless: true, locale: 'en-US',
+    args: ['--disable-extensions-except=' + dir, '--load-extension=' + dir],
+  });
+  context.on('weberror', error => errors.push(error.error().message));
+  try {
+    const worker = context.serviceWorkers()[0] || await context.waitForEvent('serviceworker', { timeout: 10000 });
+    const ui = await context.newPage();
+    await ui.goto(new URL('index.html', worker.url()).href);
+    await ui.locator('#pages article').first().waitFor({ timeout: 5000 });
+    return { context, ui };
+  } catch (error) {
+    await context.close();
+    throw error;
+  }
+}
+
+async function until(predicate, message, timeout = 8000) {
+  const end = Date.now() + timeout;
+  do {
+    if (await predicate()) return;
+    await delay(100);
+  } while (Date.now() < end);
+  throw new Error(message);
+}
+
+async function editorTest() {
+  const { context, ui } = await launch(resolve('extension'));
+  try {
+    await ui.setViewportSize({ width: 1366, height: 850 });
+    await mkdir('test-results', { recursive: true });
+    assert.equal(await ui.locator('#time').innerText(), '06:00');
+    await ui.screenshot({ path: 'test-results/desktop.png', animations: 'disabled' });
+    await ui.click('#language');
+    await ui.screenshot({ path: 'test-results/zh-CN.png', animations: 'disabled' });
+    await ui.setViewportSize({ width: 390, height: 844 });
+    await ui.screenshot({ path: 'test-results/narrow.png', fullPage: true });
+    assert.ok(await ui.evaluate(() => document.body.scrollWidth <= innerWidth));
+    await ui.click('#play');
+    await ui.locator('article.error').waitFor({ timeout: 2000 });
+    await ui.click('#add');
+    assert.equal(await ui.locator('article').count(), 3);
+    await ui.locator('[data-do=up]').last().click();
+    assert.equal(await ui.locator('[name=name]').nth(1).inputValue(), 'Dashboard C');
+    await ui.locator('[data-do=remove]').nth(1).click();
+    ui.on('dialog', dialog => dialog.accept());
+    await ui.setInputFiles('#file', 'examples/two-dashboards.json');
+    await until(async () => (await ui.locator('[name=url]').first().inputValue()).includes('example.com'), 'Import failed');
+    await ui.click('#save');
+    await ui.reload();
+    assert.equal(await ui.locator('[name=name]').nth(1).inputValue(), 'Dashboard B');
+    assert.equal(await ui.locator('#time').innerText(), '06:00');
+    const downloaded = ui.waitForEvent('download', { timeout: 3000 });
+    await ui.click('#export');
+    const backup = await downloaded;
+    assert.equal(backup.suggestedFilename(), 'wallloop.local.json');
+    const exported = JSON.parse(await readFile(await backup.path(), 'utf8'));
+    assert.equal(exported.pages.length, 2);
+    assert.equal(exported.startup, undefined);
+    assert.deepEqual(exported, await ui.evaluate(async () => (await chrome.storage.local.get('config')).config));
+    assert.equal(await ui.evaluate(async () => (await chrome.permissions.getAll()).origins.length), 0);
+    console.log('Unmodified extension loaded. Responsive editor, import, export, save and zero initial host grants passed.');
+  } finally { await context.close(); }
+}
+
+async function playbackTest() {
+  // Headless Chromium cannot answer the optional permission prompt. Grant
+  // only the local fixture in an isolated test copy, never the source tree.
+  await cp('extension', folder, { recursive: true });
+  const path = join(folder, 'manifest.json');
+  const manifest = JSON.parse(await readFile(path, 'utf8'));
+  manifest.host_permissions = [origin + '/*'];
+  await writeFile(path, JSON.stringify(manifest));
+  const { context, ui } = await launch(folder);
+  const state = () => ui.evaluate(async () => (await chrome.storage.session.get('player')).player);
+  const command = name => ui.click('[data-command=' + name + ']', { timeout: 3000 });
+  const dashboard = i => context.pages().find(page => page.url() === origin + (i ? '/b' : '/a'));
+  const waitScreen = async (page, screen, timeout, offset = screen) => {
+    await until(async () => {
+      const p = await state();
+      const tab = dashboard(page);
+      if (!tab || p?.page !== page || p.screen !== screen || p.problem || (!p.due && !p.paused)) return false;
+      const active = await ui.evaluate(async id => (await chrome.tabs.get(id)).active, p.tabs[page]);
+      return active && await tab.evaluate(([nested, expected]) => {
+        const scroller = nested ? document.querySelector('main') : document.scrollingElement;
+        return Math.abs(scroller.scrollTop - expected * scroller.clientHeight) < 2;
+      }, [page, offset]);
+    }, 'Wrong tab or scroll offset on page ' + page + ', screen ' + screen, timeout);
+  };
+  try {
+    for (let i = 0; i < 2; i++) {
+      await ui.locator('[name=url]').nth(i).fill(origin + (i ? '/b' : '/a'));
+      if (!realtime) await ui.locator('[name=durationPerPage]').nth(i).fill('1');
+    }
+    await ui.click('#play');
+    await waitScreen(0, 0);
+    const started = Date.now();
+    const initial = await state();
+    for (const [page, screen] of [[0,1], [0,2], [0,3], [0,4], [1,0], [1,1], [0,0]]) {
+      await waitScreen(page, screen, realtime ? 72000 : 5000);
+      console.log('Reached', page ? 'B' : 'A', screen + 1, 'at', Math.round((Date.now() - started) / 1000) + 's');
+    }
+    assert.equal((await state()).cycle, 2);
+    assert.deepEqual((await state()).tabs, initial.tabs);
+    if (realtime) assert.ok(Date.now() - started >= 358000);
+    await command('toggle');
+    await until(async () => (await state()).paused, 'Pause failed');
+    await delay(1250);
+    await waitScreen(0, 0);
+    await command('previous');
+    await waitScreen(1, 1);
+    await command('next');
+    await waitScreen(0, 0);
+    await command('toggle');
+    await until(async () => !(await state()).paused, 'Resume failed');
+    await command('stop');
+    await until(() => !dashboard(0) && !dashboard(1), 'Playback tabs did not close');
+    await ui.locator('[name=pagination]').first().selectOption('auto');
+    await ui.locator('[name=durationPerPage]').first().fill('15');
+    await ui.locator('[name=pagination]').last().selectOption('manual');
+    await ui.locator('[name=positions]').last().fill('#panel-2 @ 10\n0px');
+    await ui.locator('article details summary').last().click();
+    await ui.locator('[name=container]').last().fill('.scroll-area');
+    await ui.locator('[name=refreshInterval]').last().fill('5');
+    await ui.click('#fullscreen');
+    await ui.click('#play');
+    await waitScreen(0, 0);
+    assert.equal((await state()).counts[0], 5);
+    await command('next');
+    await waitScreen(0, 1);
+    await command('previous');
+    await waitScreen(0, 0);
+    await command('previous');
+    await waitScreen(1, 1, 5000, 0);
+    await command('previous');
+    await waitScreen(1, 0, 5000, 1);
+    const before = await dashboard(1).evaluate(() => performance.timeOrigin);
+    await until(async () => {
+      try { return await dashboard(1).evaluate(() => performance.timeOrigin) > before; }
+      catch { return false; }
+    }, 'Independent reload failed');
+    await waitScreen(1, 0, 5000, 1);
+    await dashboard(1).close();
+    await until(async () => !(await state()), 'Tab loss did not stop playback');
+    assert.ok(dashboard(0));
+    console.log('Pause, resume, reverse, auto, manual, nested scrolling, reload and tab loss passed.');
+
+    // Keep an unrelated tab open and verify it survives a one-pass playlist.
+    const unrelated = dashboard(0);
+    await ui.locator('[data-do=remove]').first().click();
+    await ui.locator('[name=pagination]').selectOption('auto');
+    await ui.locator('[name=container]').fill('');
+    await ui.locator('[name=overlap]').fill('60');
+    await ui.locator('[name=durationPerPage]').fill('1');
+    await ui.locator('[name=refreshInterval]').fill('0');
+    await ui.click('#loop');
+    await ui.click('#play');
+    await until(async () => (await state())?.counts[0] === 3, 'Nested auto page count with overlap failed');
+    await until(async () => dashboard(1)?.evaluate(() => {
+      const box = document.querySelector('main');
+      return box.scrollTop === box.clientHeight - 60;
+    }), 'Overlap was not applied');
+    await until(async () => !(await state()) && !dashboard(1), 'Single pass did not finish');
+    assert.ok(!unrelated.isClosed());
+    console.log('Nested automatic detection, overlap, single pass and unrelated tab isolation passed.');
+  } catch (error) {
+    console.error(await ui.locator('#problem').innerText(), await ui.locator('#notice').innerText(),
+      (await state())?.problem, errors);
+    throw error;
+  } finally { await context.close(); }
+}
+
+try {
+  await editorTest();
+  await playbackTest();
+  assert.deepEqual(errors, []);
+} finally {
+  server.close();
+  await rm(folder, { recursive: true, force: true });
+}

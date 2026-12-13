@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>WallLoop</title>
+  <link rel="icon" href="icons/32.png">
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="ui.js"></script>
+</head>
+<body>
+  <header>
+    <div class="wrap bar">
+      <div class="brand"><img src="icons/48.png" alt="" width="34" height="34">WallLoop</div>
+      <nav>
+        <button id="import" data-icon="import" data-text="import"></button>
+        <button id="export" data-icon="export" data-text="export"></button>
+        <input type="file" id="file" accept=".json,application/json" hidden>
+        <button id="language" data-icon="globe"></button>
+      </nav>
+    </div>
+  </header>
+  <main class="wrap">
+    <section class="editor">
+      <div class="title">
+        <h1 data-text="playlist"></h1>
+        <span id="size"></span>
+        <button id="add" data-icon="plus" data-text="add"></button>
+      </div>
+      <div id="pages"></div>
+      <p class="hint" data-icon="shield" data-text="privacy"></p>
+    </section>
+    <aside>
+      <div class="panel">
+        <section class="summary">
+          <div class="status"><span id="status"></span><span id="cycle"></span></div>
+          <div id="time"></div>
+          <div id="caption"></div>
+          <div id="timeline" aria-hidden="true"></div>
+          <div id="legend"></div>
+        </section>
+        <div id="live" hidden>
+          <div id="current"></div>
+          <div class="transport">
+            <button data-command="previous" data-icon="previous" data-label="previous"></button>
+            <button data-command="toggle" class="primary"></button>
+            <button data-command="next" data-icon="next" data-label="next"></button>
+            <button data-command="focus" data-icon="window" data-label="focus"></button>
+            <button data-command="stop" data-icon="stop" data-label="stop"></button>
+          </div>
+        </div>
+        <section class="settings">
+          <h2 data-text="playback"></h2>
+          <label><span data-icon="repeat" data-text="loop"></span><input id="loop" type="checkbox" role="switch"></label>
+          <label><span data-icon="fullscreen" data-text="fullscreen"></span><input id="fullscreen" type="checkbox" role="switch"></label>
+          <label><span data-icon="power" data-text="startup"></span><input id="startup" type="checkbox" role="switch"></label>
+          <div id="actions">
+            <button id="save" data-text="save" data-icon="save"></button>
+            <button id="play" class="primary" data-text="play" data-icon="play"></button>
+          </div>
+          <p class="hint" id="actionHint"></p>
+        </section>
+      </div>
+      <p id="notice" role="status"></p>
+      <p id="problem" role="alert"></p>
+      <details class="shortcuts">
+        <summary data-icon="keys" data-text="shortcuts"></summary>
+        <div><span data-text="toggle"></span><kbd>Alt ⇧ P</kbd></div>
+        <div><span data-text="previous"></span><kbd>Alt ⇧ ←</kbd></div>
+        <div><span data-text="next"></span><kbd>Alt ⇧ →</kbd></div>
+        <div><span data-text="stop"></span><kbd>Alt ⇧ S</kbd></div>
+      </details>
+    </aside>
+  </main>
+  <template id="page">
+    <article>
+      <div class="pagehead">
+        <span class="number"></span>
+        <input name="name" type="text" maxlength="80" data-label="name" autocomplete="off">
+        <button data-do="up" data-icon="up" data-label="up"></button>
+        <button data-do="down" data-icon="down" data-label="down"></button>
+        <button data-do="remove" data-icon="trash" data-label="remove"></button>
+      </div>
+      <label class="url" data-icon="link">
+        <input name="url" type="url" placeholder="https://grafana.example.com/d/…" data-label="url" autocomplete="off" spellcheck="false">
+      </label>
+      <div class="fields">
+        <label><span data-text="pagination"></span>
+          <select name="pagination">
+            <option value="auto" data-text="auto"></option>
+            <option value="fixed" data-text="fixed"></option>
+            <option value="manual" data-text="manual"></option>
+          </select>
+        </label>
+        <label data-mode="fixed"><span data-text="count"></span><input type="number" name="count" min="1" max="100"></label>
+        <label data-mode="auto"><span data-text="overlap"></span><input type="number" name="overlap" min="0" max="2000"></label>
+        <label><span data-text="duration"></span><input type="number" name="durationPerPage" min="1" max="86400"></label>
+      </div>
+      <label data-mode="manual"><span data-text="positions"></span>
+        <textarea name="positions" rows="3" spellcheck="false"></textarea>
+        <small data-text="positionHelp"></small>
+      </label>
+      <details>
+        <summary data-text="advanced"></summary>
+        <div class="fields extra">
+          <label><span data-text="refresh"></span><input name="refreshInterval" type="number" min="0" max="86400"><small data-text="refreshHelp"></small></label>
+          <label><span data-text="container"></span><input name="container" type="text" maxlength="256" spellcheck="false" autocomplete="off"><small data-text="containerHelp"></small></label>
+        </div>
+      </details>
+    </article>
+  </template>
+</body>
+</html>
