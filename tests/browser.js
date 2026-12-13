@@ -94,12 +94,14 @@ async function playbackTest() {
   const path = join(folder, 'manifest.json');
   const manifest = JSON.parse(await readFile(path, 'utf8'));
   manifest.host_permissions = [origin + '/*'];
+  manifest.permissions.push('tabs');
+  delete manifest.optional_permissions;
   await writeFile(path, JSON.stringify(manifest));
   // Headless Chromium cannot click browser chrome. Expose the same toolbar handler in this copy.
   await appendFile(join(folder, 'worker.js'), '\nglobalThis.testToolbar = toolbar;\n');
   const { context, ui } = await launch(folder);
   const state = () => ui.evaluate(async () => (await chrome.storage.session.get('player')).player);
-  const command = name => ui.click('[data-command=' + name + ']', { timeout: 3000 });
+  const command = name => ui.locator('[data-command=' + name + ']').evaluate(button => button.click());
   const dashboard = i => context.pages().find(page => page.url() === origin + (i ? '/b' : '/a'));
   const waitScreen = async (page, screen, timeout, offset = screen) => {
     await until(async () => {
@@ -107,7 +109,7 @@ async function playbackTest() {
       const tab = dashboard(page);
       if (!tab || p?.page !== page || p.screen !== screen || p.problem || (!p.due && !p.paused)) return false;
       const active = await ui.evaluate(async id => (await chrome.tabs.get(id)).active, p.tabs[page]);
-      return active && await tab.evaluate(([nested, expected]) => {
+      return (active || p.paused) && await tab.evaluate(([nested, expected]) => {
         const scroller = nested ? document.querySelector('main') : document.scrollingElement;
         return Math.abs(scroller.scrollTop - expected * scroller.clientHeight) < 2;
       }, [page, offset]);
@@ -132,12 +134,15 @@ async function playbackTest() {
     if (realtime) assert.ok(Date.now() - started >= 358000);
     await command('toggle');
     await until(async () => (await state()).paused, 'Pause failed');
+    const pausedScreen = await state();
     await delay(1250);
-    await waitScreen(0, 0);
+    await waitScreen(pausedScreen.page, pausedScreen.screen);
+    const previousPage = pausedScreen.screen ? pausedScreen.page : 1 - pausedScreen.page;
+    const previousScreen = pausedScreen.screen ? pausedScreen.screen - 1 : pausedScreen.counts[previousPage] - 1;
     await command('previous');
-    await waitScreen(1, 1);
+    await waitScreen(previousPage, previousScreen);
     await command('next');
-    await waitScreen(0, 0);
+    await waitScreen(pausedScreen.page, pausedScreen.screen);
     await command('toggle');
     await until(async () => !(await state()).paused, 'Resume failed');
     await command('stop');
@@ -193,7 +198,13 @@ async function playbackTest() {
     console.log('Nested automatic detection, overlap, single pass and unrelated tab isolation passed.');
   } catch (error) {
     console.error(await ui.locator('#problem').innerText(), await ui.locator('#notice').innerText(),
-      (await state())?.problem, errors);
+      (await state()) && (({ page, screen, problem }) => ({ page, screen, problem }))(await state()), errors);
+    for (const [index, tab] of [dashboard(0), dashboard(1)].entries()) if (tab) {
+      console.error(index, await tab.evaluate(nested => {
+        const node = nested ? document.querySelector('main') : document.scrollingElement;
+        return { top: node.scrollTop, height: node.clientHeight };
+      }, index));
+    }
     throw error;
   } finally { await context.close(); }
 }
@@ -216,6 +227,16 @@ async function pickerTest() {
     await ui.click('#add');
     await card(0).locator('[name=url]').fill(origin + '/a');
     await card(1).locator('[name=url]').fill(origin + '/b');
+    const originalTab = await context.newPage();
+    await originalTab.goto(origin + '/a');
+    const tabCount = context.pages().length;
+    await card(0).locator('[data-do=pick]').click();
+    await originalTab.getByRole('button', { name: 'Capture current view' }).waitFor({ timeout: 8000 });
+    assert.equal(context.pages().length, tabCount);
+    await originalTab.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await originalTab.locator('[data-wallloop-picker]').waitFor({ state: 'detached', timeout: 5000 });
+    assert.ok(!originalTab.isClosed());
+    await originalTab.close();
     const abandoned = await openPicker(0);
     await capture(abandoned);
     await abandoned.getByRole('button', { name: 'Cancel', exact: true }).click();
@@ -274,6 +295,7 @@ async function pickerTest() {
     assert.ok(await ui.evaluate(() => document.body.scrollWidth <= innerWidth));
 
     await ui.click('#save');
+    await until(async () => (await ui.locator('#notice').innerText()).includes('Saved'), 'Captured playlist was not saved');
     await ui.reload();
     assert.equal(await card(0).locator('[name=pagination]').inputValue(), 'manual');
     assert.equal(await card(0).locator('[name=positions]').inputValue(), '245px');
@@ -308,21 +330,21 @@ async function toolbarTest() {
     await tab.goto(origin + '/a');
     const inspect = await context.newCDPSession(tab);
     await inspect.send('DOM.enable');
-    const action = () => worker.evaluate(async url => {
+    const action = (page = tab) => worker.evaluate(async url => {
       const [tab] = await chrome.tabs.query({ url });
       await globalThis.testToolbar(tab);
-    }, tab.url());
+    }, page.url());
     const panel = tab.locator('[data-wallloop-panel]');
-    const click = async key => {
+    const click = async (key, page = tab, protocol = inspect) => {
       // Chromium's debugger can operate the closed shadow DOM without exposing it to the site.
-      const { root } = await inspect.send('DOM.getDocument', { depth: -1, pierce: true });
-      const { nodeId } = await inspect.send('DOM.querySelector', { nodeId: root.nodeId, selector: '[data-wallloop-panel]' });
-      const { node } = await inspect.send('DOM.describeNode', { nodeId });
-      const { nodeId: control } = await inspect.send('DOM.querySelector', {
+      const { root } = await protocol.send('DOM.getDocument', { depth: -1, pierce: true });
+      const { nodeId } = await protocol.send('DOM.querySelector', { nodeId: root.nodeId, selector: '[data-wallloop-panel]' });
+      const { node } = await protocol.send('DOM.describeNode', { nodeId });
+      const { nodeId: control } = await protocol.send('DOM.querySelector', {
         nodeId: node.shadowRoots[0].nodeId, selector: '[data-control="' + key + '"]',
       });
-      const { model: { border } } = await inspect.send('DOM.getBoxModel', { nodeId: control });
-      await tab.mouse.click((border[0] + border[4]) / 2, (border[1] + border[5]) / 2);
+      const { model: { border } } = await protocol.send('DOM.getBoxModel', { nodeId: control });
+      await page.mouse.click((border[0] + border[4]) / 2, (border[1] + border[5]) / 2);
     };
 
     const pageCount = context.pages().length;
@@ -368,10 +390,33 @@ async function toolbarTest() {
     await ui.click('#save');
     await until(() => ui.locator('#notice').innerText().then(text => text.includes('Saved')), 'Playlist was not saved');
 
+    const getLocal = () => ui.evaluate(() => chrome.storage.local.get(['config', 'quickCaptures']));
+    const countBeforeCapture = context.pages().length;
+    await tab.bringToFront();
+    for (const top of [175, 410]) {
+      await tab.evaluate(top => { document.scrollingElement.scrollTop = top; }, top);
+      await click('capture');
+      await until(async () => (await getLocal()).quickCaptures.at(-1)?.top === top, 'Capture did not use the current tab offset');
+    }
+    assert.equal(context.pages().length, countBeforeCapture);
+    const download = tab.waitForEvent('download', { timeout: 5000 });
+    await click('exportPositions');
+    const exported = await download;
+    const contents = JSON.parse(await readFile(await exported.path(), 'utf8'));
+    assert.equal(contents.pages[0].positions, '175px\n410px');
+    assert.deepEqual(contents.capturedMetrics.map(item => item.top), [175, 410]);
+    await click('saveCaptures');
+    await until(async () => (await getLocal()).config.pages[0].positions === '175px\n410px', 'One-click save did not persist positions');
+    assert.ok((await getLocal()).config.pages[0].positionMetrics[410].height > 0);
+    assert.equal((await getLocal()).quickCaptures.length, 0);
+    assert.equal(context.pages().length, countBeforeCapture);
+
     const state = () => ui.evaluate(async () => (await chrome.storage.session.get('player')).player);
     await tab.bringToFront();
     await click('play');
     await until(async () => (await state())?.due, 'Panel did not start the saved playlist');
+    assert.equal((await state()).createdTabs.length, 0);
+    assert.equal(await tab.evaluate(() => document.scrollingElement.scrollTop), 175);
     await tab.bringToFront();
     await click('toggle');
     await until(async () => (await state())?.paused, 'Panel did not pause playback');
@@ -379,8 +424,28 @@ async function toolbarTest() {
     await until(async () => (await state())?.screen === 1, 'Panel did not advance playback');
     await click('stop');
     await until(async () => !(await state()), 'Panel did not stop playback');
+    assert.ok(!tab.isClosed());
     await click('close');
     await panel.waitFor({ state: 'hidden', timeout: 5000 });
+
+    const extra = await context.newPage();
+    await extra.goto(origin + '/b');
+    await ui.click('#readWindow');
+    await until(async () => (await ui.locator('article').count()) === 2, 'The editor did not import the current window tabs');
+    assert.equal(await ui.locator('[name=url]').last().inputValue(), extra.url());
+    await ui.click('#readWindow');
+    await until(async () => (await ui.locator('#notice').innerText()).includes('No new'), 'Duplicate tabs were imported');
+    assert.equal(await ui.locator('article').count(), 2);
+
+    const nestedProtocol = await context.newCDPSession(extra);
+    await nestedProtocol.send('DOM.enable');
+    await extra.bringToFront();
+    await action(extra);
+    await extra.locator('[data-wallloop-panel]').waitFor({ timeout: 5000 });
+    await extra.evaluate(() => { document.querySelector('main').scrollTop = 260; });
+    await click('capture', extra, nestedProtocol);
+    await until(async () => (await getLocal()).quickCaptures.some(item => item.container === 'main' && item.top === 260),
+      'The floating controls did not capture the nested scroll area');
 
     const fallback = context.waitForEvent('page', { timeout: 5000 });
     await worker.evaluate(async () => {
@@ -390,7 +455,7 @@ async function toolbarTest() {
     await fallback;
     await until(() => context.pages().filter(page => page.url() === ui.url()).length === 2,
       'Toolbar did not open the editor on a restricted page');
-    console.log('Floating controls, adding the current page to a new or existing draft, playback commands and restricted-page fallback passed.');
+    console.log('Floating controls, in-place capture, export, save, playback reuse, window tab import and restricted-page fallback passed.');
   } finally { await context.close(); }
 }
 

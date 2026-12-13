@@ -43,6 +43,7 @@ h2 { font-size: 16px; font-weight: 670; margin-bottom: 12px; }
 #size { background: #e9e7fb; color: #5c49b4; border-radius: 7px; padding: 1px 9px; font-weight: 650; }
 #add { margin-left: auto; color: var(--brand); background: #fff; border-color: #d8d4fa; box-shadow: var(--shadow); }
 #add:hover { background: #ebe8ff; }
+#readWindow { margin: 0 0 12px; border-color: var(--line); background: white; }
 #pages { display: grid; gap: 18px; }
 article, .panel {
   background: #fff; border: 1px solid var(--line); box-shadow: var(--shadow); border-radius: 16px;

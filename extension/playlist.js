@@ -1,6 +1,10 @@
 export const limit = 32;
 export const maxPositions = 100;
 
+export function writePlaylist(action) {
+  return navigator.locks.request('wallloop-playlist', action);
+}
+
 export function blankPage(index) {
   return {
     name: 'Dashboard ' + String.fromCharCode(65 + index % 26),
@@ -44,6 +48,17 @@ export function positionLines(text) {
   return text.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
 }
 
+export function withCapture(page, capture) {
+  const lines = page?.pagination === 'manual' ? positionLines(page.positions) : [];
+  if (lines.length >= maxPositions) throw new Error('pickLimit');
+  if (lines.length && page.container && page.container !== capture.container) throw new Error('pickSameContainer');
+  return {
+    ...(page || { ...blankPage(0), name: capture.title, url: capture.url }),
+    pagination: 'manual', container: capture.container, positions: [...lines, capture.top + 'px'].join('\n'),
+    positionMetrics: { ...(page?.positionMetrics || {}), [capture.top]: { max: capture.max, height: capture.height } },
+  };
+}
+
 export function parsePositions(text) {
   const lines = positionLines(text);
   requireValue(lines.length > 0 && lines.length <= maxPositions, 'badPosition');
@@ -70,9 +85,18 @@ function normalizePage(input, index) {
   requireValue(['fixed', 'auto', 'manual'].includes(page.pagination), 'badFile');
   requireValue(typeof page.container === 'string' && page.container.length <= 256, 'badSelector');
   requireValue(typeof page.positions === 'string' && page.positions.length <= 30000, 'badPosition');
+  let positions = [];
   if (page.pagination === 'manual') {
-    try { parsePositions(page.positions); }
+    try { positions = parsePositions(page.positions); }
     catch (error) { throw Object.assign(error, { field: 'positions' }); }
+  }
+  const metrics = {};
+  for (const { type, value } of positions) {
+    const data = page.positionMetrics?.[value];
+    if (type === 'px' && Number.isInteger(data?.max) && Number.isInteger(data.height)
+      && data.max >= value && data.max <= 1e8 && data.height > 0 && data.height <= 1e8) {
+      metrics[value] = { max: data.max, height: data.height };
+    }
   }
   return {
     name: page.name.trim(), url, pagination: page.pagination,
@@ -82,6 +106,7 @@ function normalizePage(input, index) {
     container: page.container.trim(),
     overlap: number(page.overlap, 0, 2000, 'badOverlap'),
     positions: page.positions.trim(),
+    ...(Object.keys(metrics).length ? { positionMetrics: metrics } : {}),
   };
 }
 

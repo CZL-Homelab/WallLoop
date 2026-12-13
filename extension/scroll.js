@@ -1,5 +1,5 @@
 // Runs in the isolated world of the main frame. Keep this function self-contained.
-export function positionScreen({ origin, container, mode, overlap, count, positions, screen, picker }) {
+export function positionScreen({ origin, container, mode, overlap, count, positions, screen, picker, inspect }) {
   if (location.origin !== origin) return { error: 'redirect' };
   const root = document.scrollingElement || document.documentElement;
   function findScroller() {
@@ -36,10 +36,19 @@ export function positionScreen({ origin, container, mode, overlap, count, positi
 
   try {
     if (picker) return selectPositions();
-    const scroller = findScroller();
+    if (inspect && location.href !== inspect.url) return { error: 'redirect' };
+    const lastScrolled = inspect && globalThis.wallLoopPanel?.lastScrolled;
+    const keepContainer = container || inspect?.preferAuto;
+    const scroller = !keepContainer && lastScrolled?.isConnected ? lastScrolled : findScroller();
     const height = scroller?.clientHeight;
     if (!height) return { error: 'noContainer' };
     const max = Math.max(0, scroller.scrollHeight - height);
+    if (inspect) {
+      if (keepContainer && lastScrolled?.isConnected && lastScrolled !== scroller) return { error: 'pickSameContainer' };
+      const selector = container || selectorFor(scroller);
+      if (!selector) return { error: 'pickContainer' };
+      return { container: selector, top: Math.max(0, Math.round(scroller.scrollTop)), max, height };
+    }
     const stride = Math.max(1, height - overlap);
     if (mode === 'auto') {
       if (overlap >= height) return { error: 'badOverlap' };

@@ -11,7 +11,7 @@ WallLoop turns long, live dashboards into a rotating display. It opens each URL 
 1. [Download the source ZIP](https://github.com/CZL-Homelab/WallLoop/archive/refs/heads/main.zip) and extract it to a folder you plan to keep. Alternatively, clone this repository.
 2. Open `chrome://extensions` in Chrome 120 or later. Enable **Developer mode**, choose **Load unpacked**, and select the **`extension/`** folder containing `manifest.json`. No build tools are needed.
 3. Sign in to your dashboards using the same browser profile. On a dashboard, click the WallLoop toolbar icon and choose **Add this page** to open the editor with its address and title filled in. **Full settings** opens your current playlist in a new tab.
-4. Choose **Start** and approve access to the sites you recognize. WallLoop saves the playlist and opens a separate playback window. Switch back to the editor to see the countdown or change screens.
+4. Choose **Start** and approve access to the sites you recognize. WallLoop saves the playlist and plays it in your current Chrome window. It reuses matching tabs and opens tabs for missing pages. **Read tabs in this window** can fill the playlist from open web tabs after you grant access to their addresses and titles.
 
 The editor starts with one blank page using automatic pagination. You can import the [two-dashboard example](examples/two-dashboards.json) and replace its placeholder URLs to try the following playlist.
 
@@ -32,6 +32,8 @@ With looping enabled, B’s final screen returns to the top of A. For a quick te
 
 Enter the page URL and choose **Pick positions visually**. In the preview window, scroll to the view you want and choose **Capture current view**. Leave the seconds field empty to use the page’s default, or enter a time for that view. Choose **Use these positions** to return to the editor. To add more views later, choose **Capture more views**. The picker opens at the last recorded position and keeps existing views by default. Back in the editor, reorder, remove or change the dwell time of individual views before saving or playing.
 
+While already on a dashboard, use **Capture current position** in the floating controls to collect views without leaving the tab. Inspect the pixel offsets, percentages and scroll area under **Position details**. **Save positions** adds the captures to the playlist, and **Export positions** downloads a JSON file for that dashboard.
+
 Captured positions use pixel offsets in the selected scroll area. Under **Edit positions manually** you can also use percentages and CSS selectors. The following settings hold the top for 10 seconds, use the page default at 800 pixels, then show the element matching `#services` for 45 seconds.
 
 ```text
@@ -50,7 +52,7 @@ Captured positions use pixel offsets in the selected scroll area. Under **Edit p
 | `Alt + Shift + ←` / `→` | Previous or next screen |
 | `Alt + Shift + S` | Stop playback |
 
-Check `chrome://extensions/shortcuts` for conflicts. Stopping or finishing a single pass closes the playback tabs that still belong to the configured sites. Closing or moving a playback tab yourself stops the session and leaves other tabs alone. An optional startup switch opens a new window at the first screen of the saved playlist on browser startup. It is off by default.
+Check `chrome://extensions/shortcuts` for conflicts. Stopping or finishing a single pass closes tabs WallLoop opened for playback and keeps your original tabs. Closing or moving a playback tab yourself stops the session. The startup switch can start the saved playlist when Chrome opens.
 
 ## Test without a dashboard
 

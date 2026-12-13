@@ -1,11 +1,11 @@
-import { blankPage, cleanUrl, initialPlaylist, limit, maxPositions, normalize, origins, parsePositions, positionLines, screenCount } from './playlist.js';
+import { blankPage, cleanUrl, initialPlaylist, limit, maxPositions, normalize, origins, parsePositions, positionLines, screenCount, withCapture, writePlaylist } from './playlist.js';
 import { positionScreen } from './scroll.js';
 import { translate } from './strings.js';
 import { icon } from './icons.js';
 
 const $ = selector => document.querySelector(selector);
 const list = $('#pages');
-const saved = await chrome.storage.local.get(['config', 'language', 'startup']);
+const saved = await chrome.storage.local.get(['config', 'language', 'startup', 'quickCaptures']);
 const editorTab = await chrome.tabs.getCurrent();
 let language = saved.language || (navigator.language.startsWith('zh') ? 'zh' : 'en');
 let session = await chrome.storage.session.get(['player', 'problem']);
@@ -15,6 +15,8 @@ let dirty = false;
 let editVersion = 0;
 let busy = false;
 let picking = false;
+const appliedCaptures = new Set();
+const positionMetrics = new WeakMap();
 const t = key => translate(language, key);
 const cards = () => [...list.children];
 const field = (card, name) => card.querySelector('[name=' + name + ']');
@@ -43,6 +45,7 @@ function updateLanguage() {
 function addPage(page) {
   const card = $('#page').content.firstElementChild.cloneNode(true);
   for (const field of card.querySelectorAll('[name]')) field.value = page[field.name];
+  if (page.positionMetrics) positionMetrics.set(card, { container: page.container, values: page.positionMetrics });
   localize(card);
   list.append(card);
   return card;
@@ -63,6 +66,8 @@ function draft() {
       for (const field of card.querySelectorAll('[name]')) {
         page[field.name] = field.type === 'number' ? field.valueAsNumber : field.value;
       }
+      const metrics = positionMetrics.get(card);
+      if (metrics?.container === page.container.trim()) page.positionMetrics = metrics.values;
       const defaults = blankPage(0);
       for (const [mode, key] of [['fixed', 'count'], ['auto', 'overlap']]) {
         if (page.pagination !== mode && (!field(card, key).validity.valid || Number.isNaN(page[key]))) {
@@ -266,12 +271,19 @@ async function save(play) {
   const config = validate(draft());
   const startup = $('#startup').checked;
   const version = editVersion;
+  const captures = new Set(appliedCaptures);
   if (play || startup) {
     // Keep request() in the original click handler's user activation.
     const granted = await chrome.permissions.request({ origins: origins(config) }).catch(() => false);
     if (!granted) throw new Error('permission');
   }
-  await chrome.storage.local.set({ config, startup });
+  await writePlaylist(async () => {
+    const { config: latest, quickCaptures = [] } = await chrome.storage.local.get(['config', 'quickCaptures']);
+    const sameConfig = (a, b) => JSON.stringify(a && normalize(a)) === JSON.stringify(b && normalize(b));
+    if (!sameConfig(latest, saved.config) && !sameConfig(latest, config)) throw new Error('configChanged');
+    await chrome.storage.local.set({ config, startup, quickCaptures: quickCaptures.filter(item => !captures.has(item.id)) });
+    saved.config = config;
+  });
   dirty = editVersion !== version;
   notify(dirty ? 'unsaved' : 'saved');
   if (play) await send('start', config);
@@ -307,7 +319,6 @@ async function pickPositions(card) {
   render();
   const get = name => field(card, name);
   const initial = ['url', 'container', 'pagination', 'positions'].map(name => [name, get(name).value]);
-  const fullscreen = $('#fullscreen').checked;
   try {
     const url = cleanUrl(get('url').value);
     const origin = new URL(url).origin;
@@ -321,9 +332,11 @@ async function pickPositions(card) {
     catch { throw new Error('badSelector'); }
     const granted = await chrome.permissions.request({ origins: [origin + '/*'] }).catch(() => false);
     if (!granted) throw new Error('pickPermission');
-    const editor = await chrome.windows.getCurrent();
-    const preview = await chrome.windows.create({ url, focused: true, state: fullscreen ? 'fullscreen' : 'normal' });
-    const [tab] = preview.tabs || await chrome.tabs.query({ windowId: preview.id });
+    const { windowId } = await chrome.tabs.get(editorTab.id);
+    const openTabs = await chrome.tabs.query({ windowId });
+    const reusable = openTabs.find(tab => tab.url === url && !session.player?.tabs.includes(tab.id));
+    const tab = reusable ? await chrome.tabs.update(reusable.id, { active: true })
+      : await chrome.tabs.create({ url, windowId });
     let result;
     try {
       await waitForPreview(tab.id);
@@ -343,12 +356,13 @@ async function pickPositions(card) {
     const current = await chrome.tabs.get(tab.id).catch(() => null);
     if (!current) return;
     if (!result?.captures) {
-      await chrome.windows.update(editor.id, { focused: true }).catch(() => {});
+      await chrome.tabs.update(editorTab.id, { active: true }).catch(() => {});
       throw new Error('pickUnavailable');
     }
-    await chrome.tabs.remove(tab.id).catch(() => {});
+    if (!reusable) await chrome.tabs.remove(tab.id).catch(() => {});
+    await chrome.tabs.update(editorTab.id, { active: true }).catch(() => {});
     if (!result.captures.length || !card.isConnected) return;
-    if (initial.some(([name, value]) => get(name).value !== value) || $('#fullscreen').checked !== fullscreen) {
+    if (initial.some(([name, value]) => get(name).value !== value)) {
       throw new Error('pickChanged');
     }
     const prior = result.keep ? positionLines(positionText) : [];
@@ -362,12 +376,35 @@ async function pickPositions(card) {
     if (card.isConnected) showError(error, card);
   } finally {
     picking = false;
+    const { quickCaptures } = await chrome.storage.local.get('quickCaptures');
+    syncCaptures(quickCaptures);
     render();
   }
 }
 
 $('#save').onclick = () => perform(() => save(false));
 $('#play').onclick = () => perform(() => save(true));
+$('#readWindow').onclick = () => perform(async () => {
+  const allowed = await chrome.permissions.request({ permissions: ['tabs'] }).catch(() => false);
+  if (!allowed) throw new Error('readWindowPermission');
+  const current = await chrome.tabs.getCurrent();
+  if (!current) throw new Error('readWindowEmpty');
+  const tabs = await chrome.tabs.query({ windowId: current.windowId });
+  let count = 0;
+  try {
+    for (const tab of tabs) {
+      let url;
+      try { url = cleanUrl(tab.url); } catch { continue; }
+      if (findPage(url)) continue;
+      const card = newDraftCard({ url, title: tab.title?.trim().slice(0, 80) || new URL(url).hostname });
+      if (!card) throw new Error('pageLimit');
+      count++;
+    }
+  } finally {
+    if (count) changed('readWindowAdded');
+  }
+  if (!count) notify('readWindowEmpty');
+});
 $('#language').onclick = () => {
   language = language === 'zh' ? 'en' : 'zh';
   chrome.storage.local.set({ language });
@@ -453,26 +490,75 @@ $('#file').onchange = event => perform(async () => {
 });
 
 chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local') {
+    const popupSave = changes.quickSave?.newValue;
+    if (changes.config && !dirty && !busy) {
+      saved.config = changes.config.newValue;
+      load(saved.config || initialPlaylist());
+      render();
+    } else if (changes.config && popupSave && popupSave.ids.every(id => appliedCaptures.has(id))) {
+      saved.config = changes.config.newValue;
+    }
+    if (changes.quickCaptures) syncCaptures(changes.quickCaptures.newValue);
+    return;
+  }
   if (area !== 'session') return;
   for (const key of ['player', 'problem']) if (changes[key]) session[key] = changes[key].newValue;
   render();
 });
 
-function addIncomingPage(incoming) {
-  const duplicate = cards().find(card => {
-    try { return cleanUrl(field(card, 'url').value) === incoming.url; }
+function findPage(url) {
+  return cards().find(card => {
+    try { return cleanUrl(field(card, 'url').value) === url; }
     catch { return false; }
   });
+}
+
+function newDraftCard({ url, title }) {
+  const empty = cards().find(card => !field(card, 'url').value.trim());
+  if (!empty && cards().length >= limit) return null;
+  const card = empty || addPage(blankPage(cards().length));
+  field(card, 'url').value = url;
+  field(card, 'name').value = title;
+  return card;
+}
+
+function syncCaptures(captures = []) {
+  if (picking) return;
+  let added = 0;
+  for (const capture of captures) {
+    if (appliedCaptures.has(capture.id)) continue;
+    const existing = findPage(capture.url);
+    const metrics = positionMetrics.get(existing);
+    const base = existing ? {
+      pagination: field(existing, 'pagination').value, container: field(existing, 'container').value.trim(),
+      positions: field(existing, 'positions').value,
+    } : null;
+    if (base && metrics?.container === base.container) base.positionMetrics = metrics.values;
+    let page;
+    try {
+      if (base?.pagination === 'manual') parsePositions(base.positions);
+      page = withCapture(base, capture);
+    } catch { continue; }
+    const card = existing || newDraftCard(capture);
+    if (!card) break;
+    for (const key of ['pagination', 'positions', 'container']) field(card, key).value = page[key];
+    positionMetrics.set(card, { container: page.container, values: page.positionMetrics });
+    appliedCaptures.add(capture.id);
+    added++;
+  }
+  if (added) changed();
+}
+
+function addIncomingPage(incoming) {
+  const duplicate = findPage(incoming.url);
   if (duplicate) {
     notify('pageExists');
     field(duplicate, 'name').focus();
     return;
   }
-  const empty = cards().find(card => !field(card, 'url').value.trim());
-  if (!empty && cards().length >= limit) return notify('pageLimit');
-  const card = empty || addPage(blankPage(cards().length));
-  field(card, 'url').value = incoming.url;
-  field(card, 'name').value = incoming.title;
+  const card = newDraftCard(incoming);
+  if (!card) return notify('pageLimit');
   changed('pageAdded');
   const pick = card.querySelector('[data-do=pick]');
   (pick.disabled ? field(card, 'name') : pick).focus();
@@ -480,6 +566,7 @@ function addIncomingPage(incoming) {
 
 load(saved.config || initialPlaylist());
 $('#startup').checked = saved.startup ?? false;
+syncCaptures(saved.quickCaptures);
 const addToken = location.hash.match(/^#add=([\da-f-]{36})$/)?.[1];
 if (addToken) {
   history.replaceState(null, '', location.pathname);

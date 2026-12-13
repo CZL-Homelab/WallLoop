@@ -45,6 +45,10 @@ export function togglePanel(labels) {
     time { font-weight: 650; font-variant-numeric: tabular-nums; }
     [role="alert"] { color: #a53c15; font-size: 12px; }
     [role="alert"]:empty { display: none; }
+    details { margin-top: 10px; font-size: 12px; }
+    summary { cursor: pointer; }
+    details ol { max-height: 140px; overflow: auto; padding-left: 24px; margin: 6px 0; }
+    details li, details p { overflow-wrap: anywhere; }
     button {
       background: #f4f2ff; border: 1px solid #e2ddfa; border-radius: 6px; color: #4533a2;
       min-width: 34px; min-height: 32px; padding: 3px 8px; font: inherit; cursor: pointer;
@@ -95,16 +99,83 @@ export function togglePanel(labels) {
   footer.append(play, button('focus', '↗'), button('settings'));
   const quick = document.createElement('div');
   quick.className = 'row';
-  quick.append(button('addCurrent'));
+  const saveCaptures = button('saveCaptures');
+  saveCaptures.hidden = true;
+  quick.append(button('capture'), saveCaptures);
+  const positionDetails = document.createElement('details');
+  positionDetails.hidden = true;
+  const summary = document.createElement('summary');
+  const scope = document.createElement('p');
+  const positionsList = document.createElement('ol');
+  const pending = document.createElement('p');
+  pending.setAttribute('role', 'status');
+  positionDetails.append(summary, scope, positionsList, pending, button('exportPositions'));
+  const add = document.createElement('div');
+  add.className = 'row';
+  add.append(button('addCurrent'));
   const focus = footer.querySelector('[data-control="focus"]');
   focus.hidden = true;
-  section.append(statusRow, progress, problem, transport, footer, quick);
+  section.append(statusRow, progress, problem, transport, footer, quick, positionDetails, add);
   shadow.append(header, section);
 
   let timer;
   let busy = false;
   let connection;
   let currentState;
+  let currentPositions;
+  let captureSaved = false;
+  const fill = (key, values) => labels[key].replace(/\{(\w+)\}/g, (_, name) => values[name]);
+  function metricsFor(line, page) {
+    const [target] = line.split(/\s+@\s*/);
+    if (!target.trimEnd().endsWith('px')) return null;
+    const top = Number.parseFloat(target);
+    const metrics = page.positionMetrics?.[top];
+    return metrics ? { ...metrics, top } : null;
+  }
+  function renderPositions(positions) {
+    const previousCount = currentPositions?.captures.length || 0;
+    currentPositions = positions;
+    positionDetails.hidden = !positions?.page;
+    saveCaptures.hidden = !positions?.captures.length;
+    if (!positions?.page) return;
+    const { page, captures } = positions;
+    const lines = page.positions.split('\n').filter(line => line.trim());
+    summary.textContent = fill('captureSummary', { count: lines.length });
+    scope.textContent = page.container ? fill('captureScope', { container: page.container }) : '';
+    pending.textContent = captures.length ? fill('capturePending', { count: captures.length }) : captureSaved ? labels.saved : '';
+    pending.hidden = !pending.textContent;
+    positionsList.replaceChildren(...lines.map((line, index) => {
+      const li = document.createElement('li');
+      const measured = captures[index - (lines.length - captures.length)] || metricsFor(line, page);
+      li.textContent = measured ? fill('captureMetrics', { ...measured,
+        percent: measured.max ? (100 * measured.top / measured.max).toFixed(1) : '0',
+      }) : line;
+      return li;
+    }));
+    if (captures.length > previousCount) {
+      positionDetails.open = true;
+      positionsList.scrollTop = positionsList.scrollHeight;
+    }
+    constrain();
+  }
+
+  function exportPositions() {
+    if (!currentPositions?.page || currentPositions.url !== location.href) return;
+    const { page } = currentPositions;
+    const details = page.positions.split('\n').flatMap((line, index) => {
+      const metrics = metricsFor(line, page);
+      if (!metrics) return [];
+      const { top, max } = metrics;
+      return [{ screen: index + 1, ...metrics, percent: max ? Number((100 * top / max).toFixed(1)) : 0 }];
+    });
+    const contents = { version: 1, pages: [page], capturedMetrics: details };
+    const url = URL.createObjectURL(new Blob([JSON.stringify(contents, null, 2)], { type: 'application/json' }));
+    const link = document.createElement('a');
+    link.download = 'wallloop-positions.local.json';
+    link.href = url;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
   function updateClock() {
     const { status, due, remaining } = currentState || {};
     const ms = status === 'paused' ? remaining : due && due - Date.now();
@@ -134,10 +205,15 @@ export function togglePanel(labels) {
     try {
       const port = chrome.runtime.connect({ name: 'wallloop.panel' });
       connection = port;
-      port.onMessage.addListener(({ state, done, error }) => {
+      port.onMessage.addListener(({ state, positions, done, error }) => {
         if (connection !== port) return;
         if (state) render(state);
+        if (positions !== undefined && JSON.stringify(positions) !== JSON.stringify(currentPositions)) renderPositions(positions);
         if (done || error) busy = false;
+        if (done === 'saveCaptures') {
+          captureSaved = true;
+          if (!currentPositions?.captures.length) renderPositions(currentPositions);
+        }
         if (error) problem.textContent = labels[error] || labels.failed;
       });
       port.onDisconnect.addListener(() => {
@@ -179,17 +255,25 @@ export function togglePanel(labels) {
     if (host.matches(':popover-open')) host.hidePopover();
     clearInterval(timer);
     window.removeEventListener('resize', constrain);
+    window.removeEventListener('scroll', trackScroll, true);
     connection?.disconnect();
     connection = null;
     busy = false;
+  }
+  function trackScroll(event) {
+    if (!event.isTrusted) return;
+    if (event.target === document) globalThis.wallLoopPanel.lastScrolled = document.scrollingElement;
+    else if (event.target !== host && event.target instanceof Element) globalThis.wallLoopPanel.lastScrolled = event.target;
   }
   shadow.addEventListener('click', event => {
     const action = event.target.closest('button')?.dataset.control;
     if (!action || !event.isTrusted) return;
     event.stopPropagation();
     if (action === 'close') return hide();
+    if (action === 'exportPositions') return exportPositions();
     connect();
     if (busy || !connection) return;
+    if (action === 'capture') captureSaved = false;
     busy = true;
     try {
       connection.postMessage(action);
@@ -211,6 +295,7 @@ export function togglePanel(labels) {
     host.showPopover();
     constrain();
     window.addEventListener('resize', constrain);
+    window.addEventListener('scroll', trackScroll, true);
     clearInterval(timer);
     timer = setInterval(() => {
       if (!host.matches(':popover-open')) return hide();

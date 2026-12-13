@@ -1,4 +1,4 @@
-import { cleanUrl, dwell, move, normalize, origins, parsePositions, screenCount } from './playlist.js';
+import { cleanUrl, dwell, initialPlaylist, limit, move, normalize, origins, parsePositions, screenCount, withCapture, writePlaylist } from './playlist.js';
 import { positionScreen } from './scroll.js';
 import { togglePanel } from './panel.js';
 import { translate } from './strings.js';
@@ -65,13 +65,28 @@ function matches(tab, page) {
 async function stop(player) {
   await finish();
   if (!player) return;
+  const [active] = await chrome.tabs.query({ windowId: player.windowId, active: true });
   // Never close the entire window. It may now contain unrelated tabs.
   for (const [i, page] of player.config.pages.entries()) {
+    if (player.createdTabs && !player.createdTabs.includes(player.tabs[i])) continue;
     const tab = await ownedTab(player, i);
     if (tab && (matches(tab, page) || tab.pendingUrl === page.url)) {
       await chrome.tabs.remove(tab.id).catch(() => {});
     }
   }
+  await restoreWindow(player, player.tabs.includes(active?.id));
+}
+
+async function restoreWindow(player, restoreTab = false) {
+  if (player.previousWindowState) {
+    const window = await chrome.windows.get(player.windowId).catch(() => null);
+    if (window?.state === 'fullscreen') {
+      await chrome.windows.update(window.id, { state: player.previousWindowState }).catch(() => {});
+    }
+  }
+  if (!restoreTab || player.originalTab == null) return;
+  const original = await chrome.tabs.get(player.originalTab).catch(() => null);
+  if (original?.windowId === player.windowId) await chrome.tabs.update(original.id, { active: true }).catch(() => {});
 }
 
 function resetProbe(player) {
@@ -112,10 +127,10 @@ async function measure(player, tab) {
   }
 }
 
-async function show(player) {
+async function show(player, activate = false) {
   const tab = await ownedTab(player, player.page);
   if (!tab) return finish('closed');
-  if (!tab.active) await chrome.tabs.update(tab.id, { active: true });
+  if (activate && !tab.active) await chrome.tabs.update(tab.id, { active: true });
   const result = await measure(player, tab);
   const now = Date.now();
   const settling = now < player.settleUntil;
@@ -142,25 +157,45 @@ function refreshTime(page) {
   return page.refreshInterval ? Date.now() + page.refreshInterval * 1000 : null;
 }
 
-async function start(raw) {
+async function start(raw, windowId) {
   const config = normalize(raw);
   if (!await chrome.permissions.contains({ origins: origins(config) })) return finish('permission');
-  const win = await chrome.windows.create({
-    url: config.pages.map(page => page.url), focused: true,
-    state: config.fullscreen ? 'fullscreen' : 'normal',
-  });
-  const tabs = win.tabs || await chrome.tabs.query({ windowId: win.id });
+  const existingWindow = await (windowId == null ? chrome.windows.getLastFocused({ windowTypes: ['normal'] })
+    : chrome.windows.get(windowId)).catch(() => null);
+  const win = existingWindow || await chrome.windows.create({ focused: true });
+  const existing = await chrome.tabs.query({ windowId: win.id });
+  const tabs = [];
+  const createdTabs = [];
+  try {
+    for (const page of config.pages) {
+      let tab = existing.find(tab => (tab.pendingUrl || tab.url) === page.url && !tabs.includes(tab.id));
+      if (!tab) {
+        tab = await chrome.tabs.create({ windowId: win.id, url: page.url, active: false });
+        createdTabs.push(tab.id);
+      }
+      tabs.push(tab.id);
+    }
+    if (config.fullscreen && win.state !== 'fullscreen') {
+      await chrome.windows.update(win.id, { state: 'fullscreen' });
+    }
+  } catch (error) {
+    if (createdTabs.length) await chrome.tabs.remove(createdTabs).catch(() => {});
+    throw error;
+  }
   const player = {
-    config, windowId: win.id, tabs: tabs.map(tab => tab.id),
+    config, windowId: win.id, tabs, createdTabs, originalTab: existing.find(tab => tab.active)?.id,
+    previousWindowState: config.fullscreen && win.state !== 'fullscreen' ? win.state : null,
     counts: config.pages.map(screenCount), refreshAt: config.pages.map(refreshTime),
     page: 0, screen: 0, cycle: 1, paused: false, due: null, remaining: null,
   };
   resetProbe(player);
   await storage.set({ problem: '' });
-  await show(player);
+  await show(player, true);
 }
 
 async function advance(player, step, manual) {
+  const [active] = await chrome.tabs.query({ active: true, windowId: player.windowId });
+  const activate = manual || player.tabs.includes(active?.id);
   // Recheck the height before turning a page, including dashboards that
   // grow well after their initial load.
   if (!manual && pageAt(player).pagination === 'auto') {
@@ -175,7 +210,7 @@ async function advance(player, step, manual) {
   resetProbe(player);
   // A previously unseen auto page has no known last screen.
   if (step < 0 && player.counts[player.page] === null) player.screen = Number.MAX_SAFE_INTEGER;
-  await show(player);
+  await show(player, activate);
 }
 
 function tick() {
@@ -207,14 +242,16 @@ function tick() {
 async function command(player, message) {
   if (message.type === 'stop') return stop(player);
   if (message.type === 'start') {
-    if (!player) await start(message.config);
+    if (!player) await start(message.config, message.windowId);
     return;
   }
   if (!player) return;
   switch (message.type) {
     case 'next': return advance(player, 1, true);
     case 'previous': return advance(player, -1, true);
-    case 'focus': return chrome.windows.update(player.windowId, { focused: true });
+    case 'focus':
+      await chrome.tabs.update(player.tabs[player.page], { active: true });
+      return chrome.windows.update(player.windowId, { focused: true });
     case 'toggle':
       if (!player.paused) {
         pause(player);
@@ -233,12 +270,17 @@ function openSettings(windowId) {
   return chrome.tabs.create({ windowId, url: chrome.runtime.getURL('index.html') });
 }
 
-async function addCurrentPage(sender) {
+async function readCurrentPage(sender) {
   const tab = await chrome.tabs.get(sender.tab.id);
   const url = cleanUrl(tab.url || sender.url);
   const { origin, hostname } = new URL(url);
   if (origin !== new URL(sender.url).origin) throw new Error('badUrl');
   const title = (tab.title || '').trim().replace(/\s+/g, ' ').slice(0, 80) || hostname;
+  return { tab, url, title };
+}
+
+async function addCurrentPage(sender) {
+  const { tab, url, title } = await readCurrentPage(sender);
   const editors = await chrome.runtime.getContexts({
     contextTypes: ['TAB'], documentUrls: [chrome.runtime.getURL('index.html')],
   });
@@ -264,11 +306,60 @@ async function addCurrentPage(sender) {
   }
 }
 
+async function currentCaptures(sender) {
+  const { url } = await readCurrentPage(sender);
+  const { config, quickCaptures = [] } = await local.get(['config', 'quickCaptures']);
+  const captures = quickCaptures.filter(item => item.url === url);
+  const saved = config?.pages.find(page => page.url === url);
+  const page = captures.length ? captures.reduce(withCapture, saved) : saved?.pagination === 'manual' ? saved : null;
+  return { url, captures, page };
+}
+
+async function captureCurrent(sender) {
+  const { tab, url, title } = await readCurrentPage(sender);
+  return writePlaylist(async () => {
+    const { config, quickCaptures = [] } = await local.get(['config', 'quickCaptures']);
+    const saved = config?.pages.find(page => page.url === url);
+    const previous = quickCaptures.filter(item => item.url === url);
+    if (!saved && !previous.length) {
+      const urls = new Set([...(config?.pages || []), ...quickCaptures].map(page => page.url));
+      if (urls.size >= limit) throw new Error('pageLimit');
+    }
+    const [response] = await chrome.scripting.executeScript({
+      target: { tabId: tab.id, documentIds: [sender.documentId] }, func: positionScreen,
+      args: [{ origin: new URL(url).origin, container: previous[0]?.container || saved?.container,
+        inspect: { url, preferAuto: saved?.pagination === 'manual' } }],
+    });
+    if (!response?.result || response.result.error) throw new Error(response?.result?.error || 'unavailable');
+    const capture = { id: crypto.randomUUID(), url, title, ...response.result };
+    const page = previous.reduce(withCapture, saved);
+    withCapture(page, capture);
+    await local.set({ quickCaptures: [...quickCaptures, capture] });
+  });
+}
+
+async function saveCurrentCaptures(sender) {
+  const { url } = await readCurrentPage(sender);
+  return writePlaylist(async () => {
+    const { config, quickCaptures = [] } = await local.get(['config', 'quickCaptures']);
+    const captures = quickCaptures.filter(item => item.url === url);
+    if (!captures.length) return;
+    const pages = [...(config?.pages || [])];
+    const index = pages.findIndex(page => page.url === url);
+    if (index < 0 && pages.length >= limit) throw new Error('pageLimit');
+    pages[index < 0 ? pages.length : index] = captures.reduce(withCapture, pages[index]);
+    await local.set({ config: normalize({ ...(config || initialPlaylist()), pages }),
+      quickCaptures: quickCaptures.filter(item => item.url !== url), quickSave: { ids: captures.map(item => item.id) } });
+  });
+}
+
 async function toolbar(tab) {
   if (!/^https?:/.test(tab.url || '')) return openSettings(tab.windowId);
   const { language = navigator.language.startsWith('zh') ? 'zh' : 'en' } = await local.get('language');
   const keys = ['player', 'dragPlayer', 'idle', 'paused', 'active', 'screens', 'remaining',
     'play', 'previous', 'next', 'pause', 'resume', 'toggle', 'focus', 'stop', 'settings', 'addCurrent', 'credentials', 'badUrl',
+    'capture', 'saveCaptures', 'positionDetails', 'exportPositions', 'captureSummary', 'captureMetrics',
+    'captureScope', 'capturePending', 'saved', 'pickContainer', 'pickSameContainer', 'pickLimit', 'pageLimit',
     'permission', 'loading', 'unavailable', 'badSelector', 'badOverlap', 'noContainer', 'noTarget',
     'flat', 'redirect', 'closed', 'failed'];
   const labels = Object.fromEntries(keys.map(key => [key, translate(language, key)]));
@@ -296,10 +387,12 @@ async function panelState() {
 async function panelCommand(action, sender) {
   if (action === 'settings') return openSettings(sender.tab.windowId);
   if (action === 'addCurrent') return addCurrentPage(sender);
+  if (action === 'capture') return captureCurrent(sender);
+  if (action === 'saveCaptures') return saveCurrentCaptures(sender);
   if (action === 'play') {
     return enqueue(async player => {
       const { config } = await local.get('config');
-      if (!player && config) await start(config);
+      if (!player && config) await start(config, sender.tab.windowId);
     });
   }
   if (['previous', 'next', 'toggle', 'focus', 'stop'].includes(action)) {
@@ -323,32 +416,36 @@ chrome.runtime.onConnect.addListener(port => {
   async function update() {
     const latest = ++revision;
     try {
-      const state = await panelState();
-      if (latest === revision) send({ state });
+      const [state, positions] = await Promise.all([panelState(), currentCaptures(sender).catch(() => null)]);
+      if (latest === revision) send({ state, positions });
     } catch { send({ error: true }); }
   }
   function changed(changes, area) {
-    if ((area === 'session' && (changes.player || changes.problem)) || (area === 'local' && changes.config)) update();
+    if ((area === 'session' && (changes.player || changes.problem)) || (area === 'local' && (changes.config || changes.quickCaptures))) update();
+  }
+  function navigated(tabId, change) {
+    if (tabId === sender.tab.id && change.url) update();
   }
   chrome.storage.onChanged.addListener(changed);
+  chrome.tabs.onUpdated.addListener(navigated);
   port.onDisconnect.addListener(() => {
     connected = false;
     chrome.storage.onChanged.removeListener(changed);
+    chrome.tabs.onUpdated.removeListener(navigated);
   });
   port.onMessage.addListener(async action => {
     try {
       await panelCommand(action, sender);
-      send({ done: true });
+      send({ done: action });
     } catch (error) {
-      const code = ['credentials', 'badUrl'].includes(error.message) ? error.message : 'failed';
-      send({ error: code });
+      send({ error: error.message });
     }
   });
   update();
 });
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (sender.url !== chrome.runtime.getURL('index.html')) return;
-  enqueue(player => command(player, message)).then(() => respond(true), () => respond(false));
+  enqueue(player => command(player, { ...message, windowId: sender.tab?.windowId })).then(() => respond(true), () => respond(false));
   return true;
 });
 chrome.tabs.onUpdated.addListener((id, change) => {
@@ -360,7 +457,11 @@ chrome.tabs.onUpdated.addListener((id, change) => {
   });
 });
 function onTabLost(id) {
-  enqueue(player => player?.tabs.includes(id) && finish('closed'));
+  enqueue(async player => {
+    if (!player?.tabs.includes(id)) return;
+    await finish('closed');
+    await restoreWindow(player);
+  });
 }
 chrome.tabs.onRemoved.addListener(onTabLost);
 chrome.tabs.onDetached.addListener(onTabLost);
