@@ -132,8 +132,9 @@ async function playbackTest() {
     await ui.locator('[name=pagination]').first().selectOption('auto');
     await ui.locator('[name=durationPerPage]').first().fill('15');
     await ui.locator('[name=pagination]').last().selectOption('manual');
+    await ui.locator('.position-text summary').last().click();
     await ui.locator('[name=positions]').last().fill('#panel-2 @ 10\n0px');
-    await ui.locator('article details summary').last().click();
+    await ui.locator('.advanced summary').last().click();
     await ui.locator('[name=container]').last().fill('.scroll-area');
     await ui.locator('[name=refreshInterval]').last().fill('5');
     await ui.click('#fullscreen');
@@ -184,9 +185,84 @@ async function playbackTest() {
   } finally { await context.close(); }
 }
 
+async function pickerTest() {
+  const { context, ui } = await launch(folder);
+  const card = index => ui.locator('#pages article').nth(index);
+  const openPicker = async index => {
+    const opened = context.waitForEvent('page', { timeout: 8000 });
+    await card(index).getByRole('button', { name: 'Pick positions visually' }).click();
+    const page = await opened;
+    await page.getByRole('button', { name: 'Capture current view' }).waitFor({ timeout: 8000 });
+    return page;
+  };
+  const capture = page => page.getByRole('button', { name: 'Capture current view' }).click();
+  const scroll = (page, nested, offset) => page.evaluate(([nested, offset]) => {
+    (nested ? document.querySelector('main') : document.scrollingElement).scrollTop = offset;
+  }, [nested, offset]);
+  try {
+    await card(0).locator('[name=url]').fill(origin + '/a');
+    await card(1).locator('[name=url]').fill(origin + '/b');
+    const abandoned = await openPicker(0);
+    await capture(abandoned);
+    await abandoned.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await until(() => abandoned.isClosed(), 'Cancel did not close the preview');
+    assert.equal(await card(0).locator('[name=pagination]').inputValue(), 'fixed');
+
+    const navigated = await openPicker(0);
+    await capture(navigated);
+    await navigated.goto(origin + '/b');
+    await until(() => card(0).locator('[data-do=pick]').isEnabled(), 'Navigation left the picker busy');
+    assert.equal(await card(0).locator('[name=pagination]').inputValue(), 'fixed');
+    await navigated.close();
+
+    const documentPreview = await openPicker(0);
+    await scroll(documentPreview, false, 275);
+    await capture(documentPreview);
+    await documentPreview.getByRole('button', { name: 'Use these positions' }).click();
+    await until(() => documentPreview.isClosed(), 'Document preview did not close');
+
+    const nestedPreview = await openPicker(1);
+    await scroll(nestedPreview, true, 330);
+    await nestedPreview.getByRole('spinbutton', { name: 'Seconds for this view (optional)' }).fill('12');
+    await capture(nestedPreview);
+    await capture(nestedPreview);
+    await nestedPreview.getByRole('button', { name: 'Undo last capture' }).click();
+    await scroll(nestedPreview, true, 70);
+    await capture(nestedPreview);
+    assert.equal(await nestedPreview.getByRole('status').innerText(), 'Views captured: 2');
+    await nestedPreview.getByRole('button', { name: 'Use these positions' }).click();
+    await until(() => nestedPreview.isClosed(), 'Nested preview did not close');
+
+    await ui.click('#save');
+    await ui.reload();
+    assert.equal(await card(0).locator('[name=pagination]').inputValue(), 'manual');
+    assert.equal(await card(0).locator('[name=positions]').inputValue(), '275px');
+    assert.equal(await card(1).locator('[name=positions]').inputValue(), '330px @ 12\n70px');
+    assert.equal(await card(1).locator('[name=container]').inputValue(), 'main');
+
+    const waitOffset = (index, screen, offset) => until(async () => {
+      const player = await ui.evaluate(async () => (await chrome.storage.session.get('player')).player);
+      const page = context.pages().find(page => page.url() === origin + (index ? '/b' : '/a'));
+      return page && player?.page === index && player.screen === screen && !player.problem && player.due
+        && await page.evaluate(([nested, offset]) =>
+          (nested ? document.querySelector('main') : document.scrollingElement).scrollTop === offset, [index, offset]);
+    }, `Captured screen ${index}/${screen} did not play at offset ${offset}`);
+    await ui.click('#play');
+    await waitOffset(0, 0, 275);
+    await ui.click('[data-command=next]');
+    await waitOffset(1, 0, 330);
+    const remaining = await ui.evaluate(async () => (await chrome.storage.session.get('player')).player.due - Date.now());
+    assert.ok(remaining > 0 && remaining <= 12000);
+    await ui.click('[data-command=next]');
+    await waitOffset(1, 1, 70);
+    console.log('Visual capture, cancel, undo, per-screen timing, saving and playback passed.');
+  } finally { await context.close(); }
+}
+
 try {
   await editorTest();
   await playbackTest();
+  await pickerTest();
   assert.deepEqual(errors, []);
 } finally {
   server.close();

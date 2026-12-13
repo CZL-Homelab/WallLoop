@@ -1,28 +1,30 @@
 // Runs in the isolated world of the main frame. Keep this function self-contained.
-export function positionScreen({ origin, container, mode, overlap, count, positions, screen }) {
+export function positionScreen({ origin, container, mode, overlap, count, positions, screen, picker }) {
   if (location.origin !== origin) return { error: 'redirect' };
   const root = document.scrollingElement || document.documentElement;
-  let scroller = root;
-  try {
-    if (container) {
-      scroller = document.querySelector(container);
-      if (!scroller) return { error: 'noContainer' };
-    } else {
-      // Dashboards often lock the document and scroll a nested viewport.
-      const area = innerWidth * innerHeight;
-      let best = root.scrollHeight > root.clientHeight + 2 ? area * 0.8 : 0;
-      for (const el of document.querySelectorAll('div, main, section, article, [role="main"]')) {
-        const size = el.clientWidth * el.clientHeight;
-        if (size <= best || size < area * 0.15 || el.clientWidth < innerWidth * 0.4
-          || el.scrollHeight <= el.clientHeight + 2) continue;
-        const bounds = el.getBoundingClientRect();
-        if (bounds.bottom <= 0 || bounds.right <= 0 || bounds.top >= innerHeight
-          || bounds.left >= innerWidth || !/auto|scroll|overlay/.test(getComputedStyle(el).overflowY)) continue;
-        best = size;
-        scroller = el;
-      }
+  function findScroller() {
+    if (container) return document.querySelector(container);
+    // Dashboards often lock the document and scroll a nested viewport.
+    let scroller = root;
+    const area = innerWidth * innerHeight;
+    let best = root.scrollHeight > root.clientHeight + 2 ? area * 0.8 : 0;
+    for (const el of document.querySelectorAll('div, main, section, article, [role="main"]')) {
+      const size = el.clientWidth * el.clientHeight;
+      if (size <= best || size < area * 0.15 || el.clientWidth < innerWidth * 0.4
+        || el.scrollHeight <= el.clientHeight + 2) continue;
+      const bounds = el.getBoundingClientRect();
+      if (bounds.bottom <= 0 || bounds.right <= 0 || bounds.top >= innerHeight
+        || bounds.left >= innerWidth || !/auto|scroll|overlay/.test(getComputedStyle(el).overflowY)) continue;
+      best = size;
+      scroller = el;
     }
-    const height = scroller.clientHeight;
+    return scroller;
+  }
+
+  try {
+    if (picker) return selectPositions();
+    const scroller = findScroller();
+    const height = scroller?.clientHeight;
     if (!height) return { error: 'noContainer' };
     const max = Math.max(0, scroller.scrollHeight - height);
     const stride = Math.max(1, height - overlap);
@@ -48,5 +50,156 @@ export function positionScreen({ origin, container, mode, overlap, count, positi
     return { count, screen, flat: !max && count > 1 };
   } catch {
     return { error: 'badSelector' };
+  }
+
+  function selectorFor(scroller) {
+    let suffix = '';
+    for (let el = scroller; el; el = el.parentElement) {
+      const anchors = [el.id && '#' + CSS.escape(el.id), CSS.escape(el.localName)];
+      for (const anchor of anchors) {
+        if (anchor && anchor.length + suffix.length <= 256) {
+          const matches = document.querySelectorAll(anchor);
+          if (matches.length === 1 && matches[0] === el) return anchor + suffix;
+        }
+      }
+      if (!el.parentElement) break;
+      const index = Array.prototype.indexOf.call(el.parentElement.children, el);
+      suffix = ' > :nth-child(' + (index + 1) + ')' + suffix;
+    }
+    return '';
+  }
+
+  function selectPositions() {
+    const { labels, defaultDuration, limit } = picker;
+    const previewUrl = location.href;
+    const captures = [];
+    let selectedScroller;
+    let lastScrolled;
+    let selectedContainer;
+    const host = document.createElement('div');
+    host.dataset.wallloopPicker = '';
+    host.popover = 'manual';
+    const shadow = host.attachShadow({ mode: 'open' });
+    const styles = new CSSStyleSheet();
+    styles.replaceSync(`
+      :host {
+        all: initial;
+        position: fixed;
+        inset: auto 16px 16px auto;
+        margin: 0;
+        box-sizing: border-box;
+        width: min(370px, calc(100vw - 32px));
+        max-height: calc(100vh - 32px);
+        overflow: auto;
+        padding: 16px;
+        border: 1px solid #d8d4fa;
+        border-radius: 12px;
+        background: white;
+        box-shadow: 0 4px 24px #20213838;
+        color: #202138;
+        font: 14px/1.5 system-ui, sans-serif;
+      }
+      :host(:popover-open) { display: block; }
+      p { margin: 0 0 10px; }
+      label, div { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+      input, button { font: inherit; border-radius: 6px; border: 1px solid #d8d4fa; padding: 5px 8px; }
+      input { width: 5.5em; }
+      button { background: #f4f2ff; color: #4533a2; cursor: pointer; }
+      button:disabled { opacity: .5; cursor: default; }
+      button:first-child { background: #5f48db; border-color: #5f48db; color: white; }
+      [role="status"] { margin: 10px 0; }
+    `);
+    shadow.adoptedStyleSheets = [styles];
+    host.setAttribute('role', 'region');
+    host.setAttribute('aria-label', labels.title);
+    const help = document.createElement('p');
+    help.textContent = labels.help;
+    const label = document.createElement('label');
+    label.textContent = labels.dwell;
+    const seconds = document.createElement('input');
+    seconds.type = 'number';
+    seconds.min = '1';
+    seconds.max = '86400';
+    seconds.placeholder = String(defaultDuration);
+    label.append(seconds);
+    const status = document.createElement('p');
+    status.setAttribute('role', 'status');
+    const controls = document.createElement('div');
+    for (const key of ['capture', 'undo', 'finish', 'cancel']) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.dataset.action = key;
+      button.textContent = labels[key];
+      controls.append(button);
+    }
+    const [capture, undo, finish] = controls.children;
+    function update() {
+      status.textContent = labels.count.replace('{count}', String(captures.length));
+      capture.disabled = captures.length >= limit;
+      undo.disabled = finish.disabled = !captures.length;
+    }
+    update();
+    shadow.append(help, label, status, controls);
+    document.documentElement.append(host);
+    host.showPopover();
+
+    return new Promise(resolve => {
+      const listeners = new AbortController();
+      function trackScroll(event) {
+        if (event.target === document) lastScrolled = root;
+        else if (event.target !== host && event.target instanceof Element) lastScrolled = event.target;
+      }
+      function close(result) {
+        listeners.abort();
+        host.remove();
+        resolve(result);
+      }
+      function escape(event) {
+        if (event.key !== 'Escape' || !event.isTrusted) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        close({ captures: [] });
+      }
+      const options = { capture: true, signal: listeners.signal };
+      window.addEventListener('pagehide', () => close({ error: 'pickUnavailable' }), options);
+      window.addEventListener('keydown', escape, options);
+      if (!container) window.addEventListener('scroll', trackScroll, options);
+      controls.addEventListener('click', event => {
+        if (!event.isTrusted) return;
+        if (location.href !== previewUrl) {
+          close({ error: 'pickUnavailable' });
+          return;
+        }
+        switch (event.target.dataset.action) {
+          case 'capture': {
+            if (!seconds.reportValidity()) return;
+            let scroller;
+            try {
+              scroller = captures.length ? document.querySelector(selectedContainer)
+                : lastScrolled?.isConnected ? lastScrolled : findScroller();
+            } catch { /* An invalid configured selector leaves the scroll area unresolved. */ }
+            const selector = captures.length ? selectedContainer : scroller && (container || selectorFor(scroller));
+            if (!scroller?.clientHeight || !selector || (captures.length && scroller !== selectedScroller)) {
+              status.textContent = labels.container;
+              return;
+            }
+            if (captures.length && lastScrolled?.isConnected && lastScrolled !== scroller) {
+              status.textContent = labels.sameContainer;
+              return;
+            }
+            selectedScroller = scroller;
+            selectedContainer = selector;
+            const offset = Math.max(0, Math.round(scroller.scrollTop));
+            captures.push(offset + 'px' + (seconds.value ? ' @ ' + seconds.valueAsNumber : ''));
+            seconds.value = '';
+            break;
+          }
+          case 'undo': captures.pop(); break;
+          case 'finish': close({ captures, container: selectedContainer }); return;
+          case 'cancel': close({ captures: [] }); return;
+        }
+        update();
+      }, options);
+    });
   }
 }

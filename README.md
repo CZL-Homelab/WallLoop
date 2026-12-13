@@ -28,9 +28,11 @@ With looping enabled, B’s final screen returns to the top of A. For a quick te
 | --- | --- | --- |
 | Fixed count | Spaces the chosen number of stops evenly over the **scrollable distance**. One stop means the top. | You know how many screens you want. Tall pages can have gaps if you choose too few stops. |
 | Automatic | Advances by the visible height minus any overlap. The last stop aligns with the bottom. | You want to cover the full page, even if its height changes. |
-| Positions | Reads one percentage, pixel offset or CSS selector per line. | You want to align panel headings or vary the dwell time for individual screens. |
+| Positions | Plays the views you capture from the live page. | You want to align panel headings or vary the dwell time for individual screens. |
 
-For example, the following positions hold the top for 10 seconds, then use the page default at 800 pixels, then show the element matching `#services` for 45 seconds.
+Enter the page URL and choose **Pick positions visually**. In the preview window, scroll to the view you want and choose **Capture current view**. Leave the seconds field empty to use the page’s default, or enter a time for that view. Capture each view in playback order, then choose **Use these positions** to replace the page’s custom positions. Choose **Save** or **Start** back in the editor.
+
+Captured positions use pixel offsets in the selected scroll area. Under **Edit positions manually** you can also use percentages and CSS selectors. The following settings hold the top for 10 seconds, use the page default at 800 pixels, then show the element matching `#services` for 45 seconds.
 
 ```text
 0% @ 10

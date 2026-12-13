@@ -96,11 +96,18 @@
         <label data-mode="auto"><span data-text="overlap"></span><input type="number" name="overlap" min="0" max="2000"></label>
         <label><span data-text="duration"></span><input type="number" name="durationPerPage" min="1" max="86400"></label>
       </div>
-      <label data-mode="manual"><span data-text="positions"></span>
-        <textarea name="positions" rows="3" spellcheck="false"></textarea>
-        <small data-text="positionHelp"></small>
-      </label>
-      <details>
+      <div class="position-tools">
+        <button data-do="pick" data-icon="pick" data-text="pick"></button>
+        <span class="position-count" data-mode="manual"></span>
+      </div>
+      <details data-mode="manual" class="position-text">
+        <summary data-text="editPositions"></summary>
+        <label><span data-text="positions"></span>
+          <textarea name="positions" rows="3" spellcheck="false"></textarea>
+          <small data-text="positionHelp"></small>
+        </label>
+      </details>
+      <details class="advanced">
         <summary data-text="advanced"></summary>
         <div class="fields extra">
           <label><span data-text="refresh"></span><input name="refreshInterval" type="number" min="0" max="86400"><small data-text="refreshHelp"></small></label>

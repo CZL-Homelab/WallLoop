@@ -1,4 +1,5 @@
 export const limit = 32;
+export const maxPositions = 100;
 
 export function blankPage(index) {
   return {
@@ -27,7 +28,7 @@ function number(value, min, max, code) {
   return value;
 }
 
-function cleanUrl(value) {
+export function cleanUrl(value) {
   requireValue(typeof value === 'string' && /^https?:\/\//i.test(value.trim())
     && value.length <= 8192 && !/[\x00-\x1f\\]/.test(value), 'badUrl');
   let url;
@@ -47,7 +48,7 @@ export function origins(config) {
 // One line per position. A trailing " @ 15" overrides this screen's dwell time.
 export function parsePositions(text) {
   const lines = text.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
-  requireValue(lines.length > 0 && lines.length <= 100, 'badPosition');
+  requireValue(lines.length > 0 && lines.length <= maxPositions, 'badPosition');
   return lines.map(line => {
     const [target, seconds, extra] = line.split(/\s+@\s*/);
     requireValue(target && target.length <= 256 && extra === undefined, 'badPosition');

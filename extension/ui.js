@@ -1,4 +1,5 @@
-import { blankPage, initialPlaylist, limit, normalize, origins, parsePositions, screenCount } from './playlist.js';
+import { blankPage, cleanUrl, initialPlaylist, limit, maxPositions, normalize, origins, parsePositions, screenCount } from './playlist.js';
+import { positionScreen } from './scroll.js';
 import { translate } from './strings.js';
 import { icon } from './icons.js';
 
@@ -10,6 +11,7 @@ let session = await chrome.storage.session.get(['player', 'problem']);
 let notice = '';
 let errorPage;
 let busy = false;
+let picking = false;
 const t = key => translate(language, key);
 const cards = () => [...list.children];
 const palette = ['#ab9bff', '#54dbbf', '#ffbc75', '#ef8aba', '#8dbdff'];
@@ -135,9 +137,15 @@ function render() {
     card.querySelector('[data-do=up]').disabled = index === 0;
     card.querySelector('[data-do=down]').disabled = index === pages.length - 1;
     card.querySelector('[data-do=remove]').disabled = pages.length === 1;
+    card.querySelector('[data-do=pick]').disabled = picking;
     card.classList.toggle('error', errorPage === index + 1);
     const mode = card.querySelector('select').value;
     for (const el of card.querySelectorAll('[data-mode]')) el.hidden = el.dataset.mode !== mode;
+    if (mode === 'manual') {
+      const text = card.querySelector('[name=positions]').value;
+      const count = text.split('\n').filter(line => line.trim()).length;
+      card.querySelector('.position-count').textContent = count + ' ' + t('screens');
+    }
   });
   $('#status').textContent = t(player ? player.paused ? 'paused' : 'active' : 'preview');
   $('#status').className = player ? player.paused ? 'paused' : 'playing' : '';
@@ -176,7 +184,10 @@ async function perform(action) {
     if (error.page) {
       const card = cards()[error.page - 1];
       if (card) {
-        if (['badSelector', 'badRefresh'].includes(error.message)) card.querySelector('details').open = true;
+        if (['badSelector', 'badRefresh'].includes(error.message)) card.querySelector('.advanced').open = true;
+        if (['badPosition', 'badSelector', 'badDuration'].includes(error.message)) {
+          card.querySelector('.position-text').open = true;
+        }
         card.scrollIntoView({ block: 'nearest' });
       }
     }
@@ -200,6 +211,91 @@ async function save(play) {
   if (play) await send('start', config);
 }
 
+function waitForPreview(id) {
+  return new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => finish(false), 45000);
+    function finish(ready) {
+      clearTimeout(timeout);
+      chrome.tabs.onUpdated.removeListener(updated);
+      chrome.tabs.onRemoved.removeListener(removed);
+      if (ready) resolve();
+      else reject(new Error('pickUnavailable'));
+    }
+    function updated(tabId, change) {
+      if (tabId === id && change.status === 'complete') finish(true);
+    }
+    function removed(tabId) {
+      if (tabId === id) finish(false);
+    }
+    chrome.tabs.onUpdated.addListener(updated);
+    chrome.tabs.onRemoved.addListener(removed);
+    chrome.tabs.get(id).then(tab => {
+      if (tab.status === 'complete' && !tab.pendingUrl) finish(true);
+    }, () => finish(false));
+  });
+}
+
+async function pickPositions(card) {
+  if (picking) return;
+  picking = true;
+  render();
+  const field = name => card.querySelector('[name=' + name + ']');
+  const initial = ['url', 'container', 'pagination', 'positions'].map(name => [name, field(name).value]);
+  const fullscreen = $('#fullscreen').checked;
+  try {
+    const url = cleanUrl(field('url').value);
+    const origin = new URL(url).origin;
+    const container = field('container').value.trim();
+    try { if (container) document.createDocumentFragment().querySelector(container); }
+    catch { throw new Error('badSelector'); }
+    const granted = await chrome.permissions.request({ origins: [origin + '/*'] }).catch(() => false);
+    if (!granted) throw new Error('pickPermission');
+    const editor = await chrome.windows.getCurrent();
+    const preview = await chrome.windows.create({ url, focused: true, state: fullscreen ? 'fullscreen' : 'normal' });
+    const [tab] = preview.tabs || await chrome.tabs.query({ windowId: preview.id });
+    let result;
+    try {
+      await waitForPreview(tab.id);
+      const [response] = await chrome.scripting.executeScript({
+        target: { tabId: tab.id }, func: positionScreen, args: [{ origin, container, picker: {
+          defaultDuration: field('durationPerPage').valueAsNumber || 30, limit: maxPositions,
+          labels: {
+            title: t('pick'), help: t('pickHelp'), dwell: t('pickDwell'), capture: t('pickCapture'),
+            undo: t('pickUndo'), finish: t('pickFinish'), cancel: t('pickCancel'), count: t('pickCount'),
+            container: t('pickContainer'), sameContainer: t('pickSameContainer'),
+          },
+        } }],
+      });
+      result = response?.result;
+    } catch { /* The preview may have been closed or its document replaced. */ }
+    const current = await chrome.tabs.get(tab.id).catch(() => null);
+    if (!current) return;
+    if (!result?.captures) {
+      await chrome.windows.update(editor.id, { focused: true }).catch(() => {});
+      throw new Error('pickUnavailable');
+    }
+    await chrome.tabs.remove(tab.id).catch(() => {});
+    if (!result.captures.length || !card.isConnected) return;
+    if (initial.some(([name, value]) => field(name).value !== value) || $('#fullscreen').checked !== fullscreen) {
+      throw new Error('pickChanged');
+    }
+    const positions = result.captures.join('\n');
+    parsePositions(positions);
+    field('positions').value = positions;
+    field('container').value = result.container;
+    field('pagination').value = 'manual';
+    changed();
+  } catch (error) {
+    if (card.isConnected) {
+      if (error.message === 'badSelector') card.querySelector('.advanced').open = true;
+      notify(error.message, cards().indexOf(card) + 1);
+    }
+  } finally {
+    picking = false;
+    render();
+  }
+}
+
 $('#save').onclick = () => perform(() => save(false));
 $('#play').onclick = () => perform(() => save(true));
 $('#language').onclick = () => {
@@ -217,6 +313,7 @@ list.onclick = event => {
   if (!button) return;
   const card = button.closest('article');
   switch (button.dataset.do) {
+    case 'pick': pickPositions(card); return;
     case 'up': card.previousElementSibling.before(card); break;
     case 'down': card.nextElementSibling.after(card); break;
     case 'remove': card.remove(); break;
