@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "WallLoop",
-  "version": "0.1.0",
+  "version": "0.1.2",
   "minimum_chrome_version": "120",
   "description": "Rotate live dashboards screen by screen in a dedicated window. Set dwell times, scroll positions and reloads locally.",
   "action": { "default_title": "WallLoop" },
