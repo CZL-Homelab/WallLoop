@@ -10,13 +10,7 @@ export function blankPage(index) {
 }
 
 export function initialPlaylist() {
-  return {
-    version: 1, loop: true, fullscreen: true,
-    pages: [
-      { ...blankPage(0), pagination: 'fixed', count: 5, durationPerPage: 60 },
-      { ...blankPage(1), pagination: 'fixed' },
-    ],
-  };
+  return { version: 1, loop: true, fullscreen: false, pages: [blankPage(0)] };
 }
 
 function requireValue(ok, code) {
@@ -46,8 +40,12 @@ export function origins(config) {
 }
 
 // One line per position. A trailing " @ 15" overrides this screen's dwell time.
+export function positionLines(text) {
+  return text.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+}
+
 export function parsePositions(text) {
-  const lines = text.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  const lines = positionLines(text);
   requireValue(lines.length > 0 && lines.length <= maxPositions, 'badPosition');
   return lines.map(line => {
     const [target, seconds, extra] = line.split(/\s+@\s*/);
@@ -72,7 +70,10 @@ function normalizePage(input, index) {
   requireValue(['fixed', 'auto', 'manual'].includes(page.pagination), 'badFile');
   requireValue(typeof page.container === 'string' && page.container.length <= 256, 'badSelector');
   requireValue(typeof page.positions === 'string' && page.positions.length <= 30000, 'badPosition');
-  if (page.pagination === 'manual') parsePositions(page.positions);
+  if (page.pagination === 'manual') {
+    try { parsePositions(page.positions); }
+    catch (error) { throw Object.assign(error, { field: 'positions' }); }
+  }
   return {
     name: page.name.trim(), url, pagination: page.pagination,
     count: number(page.count, 1, 100, 'badCount'),

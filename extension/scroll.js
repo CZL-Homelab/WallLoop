@@ -21,6 +21,19 @@ export function positionScreen({ origin, container, mode, overlap, count, positi
     return scroller;
   }
 
+  function positionOffset(scroller, { type, value }, max) {
+    if (type === '%') return max * value / 100;
+    if (type === 'px') return value;
+    const el = scroller.querySelector(value);
+    if (!el) return null;
+    const offset = scroller === root ? 0 : scroller.getBoundingClientRect().top + scroller.clientTop;
+    return el.getBoundingClientRect().top - offset + scroller.scrollTop;
+  }
+
+  function scrollTo(scroller, top, max) {
+    scroller.scrollTo({ top: Math.min(max, Math.max(0, top)), behavior: 'instant' });
+  }
+
   try {
     if (picker) return selectPositions();
     const scroller = findScroller();
@@ -36,17 +49,10 @@ export function positionScreen({ origin, container, mode, overlap, count, positi
     let top = max * screen / Math.max(1, count - 1);
     if (mode === 'auto') top = stride * screen;
     if (mode === 'manual') {
-      const { type, value } = positions[screen];
-      if (type === '%') top = max * value / 100;
-      if (type === 'px') top = value;
-      if (type === 'selector') {
-        const el = scroller.querySelector(value);
-        if (!el) return { error: 'noTarget' };
-        const offset = scroller === root ? 0 : scroller.getBoundingClientRect().top + scroller.clientTop;
-        top = el.getBoundingClientRect().top - offset + scroller.scrollTop;
-      }
+      top = positionOffset(scroller, positions[screen], max);
+      if (top === null) return { error: 'noTarget' };
     }
-    scroller.scrollTo({ top: Math.min(max, Math.max(0, top)), behavior: 'instant' });
+    scrollTo(scroller, top, max);
     return { count, screen, flat: !max && count > 1 };
   } catch {
     return { error: 'badSelector' };
@@ -70,7 +76,7 @@ export function positionScreen({ origin, container, mode, overlap, count, positi
   }
 
   function selectPositions() {
-    const { labels, defaultDuration, limit } = picker;
+    const { labels, defaultDuration, limit, existingCount, lastPosition } = picker;
     const previewUrl = location.href;
     const captures = [];
     let selectedScroller;
@@ -102,8 +108,9 @@ export function positionScreen({ origin, container, mode, overlap, count, positi
       :host(:popover-open) { display: block; }
       p { margin: 0 0 10px; }
       label, div { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+      label + label { margin-top: 8px; }
       input, button { font: inherit; border-radius: 6px; border: 1px solid #d8d4fa; padding: 5px 8px; }
-      input { width: 5.5em; }
+      input[type="number"] { width: 5.5em; }
       button { background: #f4f2ff; color: #4533a2; cursor: pointer; }
       button:disabled { opacity: .5; cursor: default; }
       button:first-child { background: #5f48db; border-color: #5f48db; color: white; }
@@ -133,15 +140,44 @@ export function positionScreen({ origin, container, mode, overlap, count, positi
       controls.append(button);
     }
     const [capture, undo, finish] = controls.children;
+    const keepLabel = document.createElement('label');
+    const keep = document.createElement('input');
+    keep.type = 'checkbox';
+    keep.checked = existingCount > 0;
+    keepLabel.append(keep, labels.keep.replace('{count}', existingCount));
+    function captureLimit() {
+      return limit - (keep.checked ? existingCount : 0);
+    }
+    function appendError() {
+      if (!keep.checked) return '';
+      if (captures.length > captureLimit()) return labels.limit;
+      if (captures.length && !container && selectedScroller !== findScroller()) return labels.sameContainer;
+      return '';
+    }
     function update() {
-      status.textContent = labels.count.replace('{count}', String(captures.length));
-      capture.disabled = captures.length >= limit;
-      undo.disabled = finish.disabled = !captures.length;
+      const error = appendError();
+      const atLimit = captures.length >= captureLimit();
+      capture.disabled = atLimit || !!error;
+      undo.disabled = !captures.length;
+      finish.disabled = !captures.length || !!error;
+      status.textContent = error || (atLimit ? labels.limit : labels.count.replace('{count}', String(captures.length)));
     }
     update();
-    shadow.append(help, label, status, controls);
+    shadow.append(help, label);
+    if (existingCount) shadow.append(keepLabel);
+    shadow.append(status, controls);
     document.documentElement.append(host);
     host.showPopover();
+    if (lastPosition) {
+      try {
+        const scroller = findScroller();
+        if (scroller?.clientHeight) {
+          const max = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+          const top = positionOffset(scroller, lastPosition, max);
+          if (top !== null) scrollTo(scroller, top, max);
+        }
+      } catch { /* Previous positions may point to content that has yet to load. */ }
+    }
 
     return new Promise(resolve => {
       const listeners = new AbortController();
@@ -164,6 +200,7 @@ export function positionScreen({ origin, container, mode, overlap, count, positi
       window.addEventListener('pagehide', () => close({ error: 'pickUnavailable' }), options);
       window.addEventListener('keydown', escape, options);
       if (!container) window.addEventListener('scroll', trackScroll, options);
+      keep.addEventListener('change', update, options);
       controls.addEventListener('click', event => {
         if (!event.isTrusted) return;
         if (location.href !== previewUrl) {
@@ -176,14 +213,14 @@ export function positionScreen({ origin, container, mode, overlap, count, positi
             let scroller;
             try {
               scroller = captures.length ? document.querySelector(selectedContainer)
-                : lastScrolled?.isConnected ? lastScrolled : findScroller();
+                : keep.checked ? findScroller() : lastScrolled?.isConnected ? lastScrolled : findScroller();
             } catch { /* An invalid configured selector leaves the scroll area unresolved. */ }
             const selector = captures.length ? selectedContainer : scroller && (container || selectorFor(scroller));
             if (!scroller?.clientHeight || !selector || (captures.length && scroller !== selectedScroller)) {
               status.textContent = labels.container;
               return;
             }
-            if (captures.length && lastScrolled?.isConnected && lastScrolled !== scroller) {
+            if ((captures.length || keep.checked) && lastScrolled?.isConnected && lastScrolled !== scroller) {
               status.textContent = labels.sameContainer;
               return;
             }
@@ -195,7 +232,10 @@ export function positionScreen({ origin, container, mode, overlap, count, positi
             break;
           }
           case 'undo': captures.pop(); break;
-          case 'finish': close({ captures, container: selectedContainer }); return;
+          case 'finish':
+            if (appendError()) break;
+            close({ captures, container: selectedContainer, keep: keep.checked });
+            return;
           case 'cancel': close({ captures: [] }); return;
         }
         update();

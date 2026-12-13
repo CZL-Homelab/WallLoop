@@ -30,7 +30,7 @@ test('six minutes across seven screens, manual reverse wraps, one-shot ends', ()
 
 test('the initial template has no real destination', () => {
   const config = initialPlaylist();
-  assert.deepEqual(config.pages.map(screenCount), [5, 2]);
+  assert.deepEqual(config.pages.map(screenCount), [null]);
   assert.ok(config.pages.every(page => !page.url));
   assert.throws(() => normalize(config), /badUrl/);
 });

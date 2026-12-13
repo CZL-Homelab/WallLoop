@@ -97,9 +97,10 @@
         <label><span data-text="duration"></span><input type="number" name="durationPerPage" min="1" max="86400"></label>
       </div>
       <div class="position-tools">
-        <button data-do="pick" data-icon="pick" data-text="pick"></button>
+        <button data-do="pick" data-icon="pick"><span data-text="pick"></span></button>
         <span class="position-count" data-mode="manual"></span>
       </div>
+      <ol class="position-list" data-mode="manual" data-label="positionList"></ol>
       <details data-mode="manual" class="position-text">
         <summary data-text="editPositions"></summary>
         <label><span data-text="positions"></span>
@@ -114,7 +115,19 @@
           <label><span data-text="container"></span><input name="container" type="text" maxlength="256" spellcheck="false" autocomplete="off"><small data-text="containerHelp"></small></label>
         </div>
       </details>
+      <p class="card-problem" role="alert" hidden></p>
     </article>
+  </template>
+  <template id="position">
+    <li>
+      <div><b class="position-name"></b><small class="position-value"></small></div>
+      <label><span data-text="shortDuration"></span><input data-position-duration type="number" min="1" max="86400"></label>
+      <div class="position-actions">
+        <button data-do="position-up" data-label="positionUp" data-icon="up"></button>
+        <button data-do="position-down" data-label="positionDown" data-icon="down"></button>
+        <button data-do="position-remove" data-label="positionRemove" data-icon="trash"></button>
+      </div>
+    </li>
   </template>
 </body>
 </html>

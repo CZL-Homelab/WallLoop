@@ -93,9 +93,12 @@ export function togglePanel(labels) {
   const play = button('play');
   play.hidden = true;
   footer.append(play, button('focus', '↗'), button('settings'));
+  const quick = document.createElement('div');
+  quick.className = 'row';
+  quick.append(button('addCurrent'));
   const focus = footer.querySelector('[data-control="focus"]');
   focus.hidden = true;
-  section.append(statusRow, progress, problem, transport, footer);
+  section.append(statusRow, progress, problem, transport, footer, quick);
   shadow.append(header, section);
 
   let timer;
@@ -135,7 +138,7 @@ export function togglePanel(labels) {
         if (connection !== port) return;
         if (state) render(state);
         if (done || error) busy = false;
-        if (error) problem.textContent = labels.failed;
+        if (error) problem.textContent = labels[error] || labels.failed;
       });
       port.onDisconnect.addListener(() => {
         const error = chrome.runtime.lastError;

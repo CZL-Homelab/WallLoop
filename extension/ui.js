@@ -1,4 +1,4 @@
-import { blankPage, cleanUrl, initialPlaylist, limit, maxPositions, normalize, origins, parsePositions, screenCount } from './playlist.js';
+import { blankPage, cleanUrl, initialPlaylist, limit, maxPositions, normalize, origins, parsePositions, positionLines, screenCount } from './playlist.js';
 import { positionScreen } from './scroll.js';
 import { translate } from './strings.js';
 import { icon } from './icons.js';
@@ -6,14 +6,18 @@ import { icon } from './icons.js';
 const $ = selector => document.querySelector(selector);
 const list = $('#pages');
 const saved = await chrome.storage.local.get(['config', 'language', 'startup']);
+const editorTab = await chrome.tabs.getCurrent();
 let language = saved.language || (navigator.language.startsWith('zh') ? 'zh' : 'en');
 let session = await chrome.storage.session.get(['player', 'problem']);
 let notice = '';
-let errorPage;
+let issue;
+let dirty = false;
+let editVersion = 0;
 let busy = false;
 let picking = false;
 const t = key => translate(language, key);
 const cards = () => [...list.children];
+const field = (card, name) => card.querySelector('[name=' + name + ']');
 const palette = ['#ab9bff', '#54dbbf', '#ffbc75', '#ef8aba', '#8dbdff'];
 
 function localize(root) {
@@ -32,6 +36,7 @@ function updateLanguage() {
   document.documentElement.lang = language === 'zh' ? 'zh-CN' : 'en';
   $('#language').textContent = language === 'zh' ? 'English' : '中文';
   localize(document);
+  for (const card of cards()) card.querySelector('.position-list').removeAttribute('data-source');
   render();
 }
 
@@ -58,6 +63,12 @@ function draft() {
       for (const field of card.querySelectorAll('[name]')) {
         page[field.name] = field.type === 'number' ? field.valueAsNumber : field.value;
       }
+      const defaults = blankPage(0);
+      for (const [mode, key] of [['fixed', 'count'], ['auto', 'overlap']]) {
+        if (page.pagination !== mode && (!field(card, key).validity.valid || Number.isNaN(page[key]))) {
+          page[key] = defaults[key];
+        }
+      }
       return page;
     }),
   };
@@ -66,12 +77,14 @@ function draft() {
 function validate(raw) {
   const config = normalize(raw);
   config.pages.forEach((page, i) => {
-    const selectors = page.container ? [page.container] : [];
+    const selectorField = (selector, field) => {
+      try { document.createDocumentFragment().querySelector(selector); }
+      catch { throw Object.assign(new Error('badSelector'), { page: i + 1, field }); }
+    };
+    if (page.container) selectorField(page.container, 'container');
     if (page.pagination === 'manual') {
-      for (const p of parsePositions(page.positions)) if (p.type === 'selector') selectors.push(p.value);
+      for (const p of parsePositions(page.positions)) if (p.type === 'selector') selectorField(p.value, 'positions');
     }
-    try { selectors.forEach(selector => document.createDocumentFragment().querySelector(selector)); }
-    catch { throw Object.assign(new Error('badSelector'), { page: i + 1 }); }
   });
   return config;
 }
@@ -126,6 +139,37 @@ function renderTimeline(config, player) {
   else updateClock();
 }
 
+function renderPositions(card) {
+  const source = field(card, 'positions').value;
+  const rows = card.querySelector('.position-list');
+  if (rows.dataset.source !== source) {
+    rows.dataset.source = source;
+    rows.replaceChildren();
+    let positions;
+    try { positions = parsePositions(source); } catch { positions = []; }
+    positions.forEach((position, index) => {
+      const row = $('#position').content.firstElementChild.cloneNode(true);
+      localize(row);
+      const title = t('positionName').replace('{number}', index + 1);
+      row.querySelector('.position-name').textContent = title;
+      const value = position.type === 'selector' ? position.value : position.value + position.type;
+      const target = row.querySelector('.position-value');
+      target.textContent = target.title = value;
+      const duration = row.querySelector('input');
+      duration.setAttribute('aria-label', title + ' · ' + t('shortDuration'));
+      duration.value = position.duration ?? '';
+      row.querySelector('[data-do=position-up]').disabled = index === 0;
+      row.querySelector('[data-do=position-down]').disabled = index === positions.length - 1;
+      row.querySelector('[data-do=position-remove]').disabled = positions.length === 1;
+      rows.append(row);
+    });
+  }
+  for (const input of rows.querySelectorAll('input')) input.placeholder = field(card, 'durationPerPage').value;
+  const count = positionLines(source).length;
+  card.querySelector('.position-count').textContent = count + ' ' + t('screens');
+  card.querySelector('[data-do=pick] span').textContent = t(count ? 'pickMore' : 'pick');
+}
+
 function render() {
   const player = session.player;
   const pages = cards();
@@ -138,14 +182,24 @@ function render() {
     card.querySelector('[data-do=down]').disabled = index === pages.length - 1;
     card.querySelector('[data-do=remove]').disabled = pages.length === 1;
     card.querySelector('[data-do=pick]').disabled = picking;
-    card.classList.toggle('error', errorPage === index + 1);
-    const mode = card.querySelector('select').value;
-    for (const el of card.querySelectorAll('[data-mode]')) el.hidden = el.dataset.mode !== mode;
-    if (mode === 'manual') {
-      const text = card.querySelector('[name=positions]').value;
-      const count = text.split('\n').filter(line => line.trim()).length;
-      card.querySelector('.position-count').textContent = count + ' ' + t('screens');
+    const showIssue = issue?.card === card;
+    const message = card.querySelector('.card-problem');
+    message.hidden = !showIssue;
+    message.textContent = showIssue ? t(notice) : '';
+    message.id = 'card-problem-' + index;
+    card.classList.toggle('error', showIssue);
+    for (const invalid of card.querySelectorAll('[aria-invalid]')) {
+      invalid.removeAttribute('aria-invalid');
+      invalid.removeAttribute('aria-describedby');
     }
+    if (showIssue && issue.input) {
+      issue.input.setAttribute('aria-invalid', 'true');
+      issue.input.setAttribute('aria-describedby', message.id);
+    }
+    const mode = field(card, 'pagination').value;
+    for (const el of card.querySelectorAll('[data-mode]')) el.hidden = el.dataset.mode !== mode;
+    if (mode === 'manual') renderPositions(card);
+    else card.querySelector('[data-do=pick] span').textContent = t('pick');
   });
   $('#status').textContent = t(player ? player.paused ? 'paused' : 'active' : 'preview');
   $('#status').className = player ? player.paused ? 'paused' : 'playing' : '';
@@ -163,35 +217,43 @@ function render() {
   renderTimeline(player?.config || draft(), player);
   const problem = player?.problem || session.problem;
   $('#problem').textContent = problem ? t(problem) : '';
-  $('#notice').textContent = notice ? (errorPage ? '#' + errorPage + '  ' : '') + t(notice) : '';
-  $('#notice').className = notice && !['saved', 'unsaved', 'imported'].includes(notice) ? 'warning' : '';
+  $('#notice').textContent = issue || !notice ? '' : t(notice);
+  $('#notice').className = notice && !['saved', 'unsaved', 'imported', 'pageAdded', 'pageExists'].includes(notice) ? 'warning' : '';
 }
 
-function notify(key, page) {
+function notify(key, target) {
   notice = key;
-  errorPage = page;
+  issue = target;
   render();
 }
 
-function changed() { notify('unsaved'); }
+function changed(key = 'unsaved') {
+  editVersion++;
+  dirty = true;
+  notify(key);
+}
+
+function showError(error, card = cards()[error.page - 1]) {
+  if (!card) return notify(error.message);
+  const fieldByError = {
+    badUrl: 'url', credentials: 'url', badName: 'name', badCount: 'count', badDuration: 'durationPerPage',
+    badPosition: 'positions', badSelector: 'container', badRefresh: 'refreshInterval', badOverlap: 'overlap',
+  };
+  const name = error.field || fieldByError[error.message];
+  const input = error.input || (name && field(card, name));
+  const details = input?.closest('details');
+  if (details) details.open = true;
+  notify(error.message, { card, input });
+  if (input && !input.closest('[hidden]')) input.focus();
+  else card.scrollIntoView({ block: 'nearest' });
+}
 
 async function perform(action) {
   if (busy) return;
   busy = true;
   try { await action(); }
-  catch (error) {
-    notify(error.message, error.page);
-    if (error.page) {
-      const card = cards()[error.page - 1];
-      if (card) {
-        if (['badSelector', 'badRefresh'].includes(error.message)) card.querySelector('.advanced').open = true;
-        if (['badPosition', 'badSelector', 'badDuration'].includes(error.message)) {
-          card.querySelector('.position-text').open = true;
-        }
-        card.scrollIntoView({ block: 'nearest' });
-      }
-    }
-  } finally { busy = false; }
+  catch (error) { showError(error); }
+  finally { busy = false; }
 }
 
 async function send(type, config) {
@@ -199,15 +261,19 @@ async function send(type, config) {
 }
 
 async function save(play) {
+  const invalid = list.querySelector('.position-list:not([hidden]) input:invalid');
+  if (invalid) throw Object.assign(new Error('badDuration'), { page: cards().indexOf(invalid.closest('article')) + 1, input: invalid });
   const config = validate(draft());
   const startup = $('#startup').checked;
+  const version = editVersion;
   if (play || startup) {
     // Keep request() in the original click handler's user activation.
     const granted = await chrome.permissions.request({ origins: origins(config) }).catch(() => false);
     if (!granted) throw new Error('permission');
   }
   await chrome.storage.local.set({ config, startup });
-  notify('saved');
+  dirty = editVersion !== version;
+  notify(dirty ? 'unsaved' : 'saved');
   if (play) await send('start', config);
 }
 
@@ -239,13 +305,18 @@ async function pickPositions(card) {
   if (picking) return;
   picking = true;
   render();
-  const field = name => card.querySelector('[name=' + name + ']');
-  const initial = ['url', 'container', 'pagination', 'positions'].map(name => [name, field(name).value]);
+  const get = name => field(card, name);
+  const initial = ['url', 'container', 'pagination', 'positions'].map(name => [name, get(name).value]);
   const fullscreen = $('#fullscreen').checked;
   try {
-    const url = cleanUrl(field('url').value);
+    const url = cleanUrl(get('url').value);
     const origin = new URL(url).origin;
-    const container = field('container').value.trim();
+    const container = get('container').value.trim();
+    const positionText = get('positions').value;
+    let existing = [];
+    if (get('pagination').value === 'manual') {
+      try { existing = parsePositions(positionText); } catch { /* Let the picker replace malformed positions. */ }
+    }
     try { if (container) document.createDocumentFragment().querySelector(container); }
     catch { throw new Error('badSelector'); }
     const granted = await chrome.permissions.request({ origins: [origin + '/*'] }).catch(() => false);
@@ -258,11 +329,12 @@ async function pickPositions(card) {
       await waitForPreview(tab.id);
       const [response] = await chrome.scripting.executeScript({
         target: { tabId: tab.id }, func: positionScreen, args: [{ origin, container, picker: {
-          defaultDuration: field('durationPerPage').valueAsNumber || 30, limit: maxPositions,
+          defaultDuration: get('durationPerPage').valueAsNumber || 30, limit: maxPositions,
+          existingCount: existing.length, lastPosition: existing.at(-1),
           labels: {
             title: t('pick'), help: t('pickHelp'), dwell: t('pickDwell'), capture: t('pickCapture'),
             undo: t('pickUndo'), finish: t('pickFinish'), cancel: t('pickCancel'), count: t('pickCount'),
-            container: t('pickContainer'), sameContainer: t('pickSameContainer'),
+            container: t('pickContainer'), sameContainer: t('pickSameContainer'), keep: t('pickKeep'), limit: t('pickLimit'),
           },
         } }],
       });
@@ -276,20 +348,18 @@ async function pickPositions(card) {
     }
     await chrome.tabs.remove(tab.id).catch(() => {});
     if (!result.captures.length || !card.isConnected) return;
-    if (initial.some(([name, value]) => field(name).value !== value) || $('#fullscreen').checked !== fullscreen) {
+    if (initial.some(([name, value]) => get(name).value !== value) || $('#fullscreen').checked !== fullscreen) {
       throw new Error('pickChanged');
     }
-    const positions = result.captures.join('\n');
+    const prior = result.keep ? positionLines(positionText) : [];
+    const positions = [...prior, ...result.captures].join('\n');
     parsePositions(positions);
-    field('positions').value = positions;
-    field('container').value = result.container;
-    field('pagination').value = 'manual';
+    get('positions').value = positions;
+    get('container').value = result.container;
+    get('pagination').value = 'manual';
     changed();
   } catch (error) {
-    if (card.isConnected) {
-      if (error.message === 'badSelector') card.querySelector('.advanced').open = true;
-      notify(error.message, cards().indexOf(card) + 1);
-    }
+    if (card.isConnected) showError(error, card);
   } finally {
     picking = false;
     render();
@@ -312,6 +382,25 @@ list.onclick = event => {
   const button = event.target.closest('[data-do]');
   if (!button) return;
   const card = button.closest('article');
+  if (button.dataset.do.startsWith('position-')) {
+    const row = button.closest('li');
+    const rows = row.parentElement;
+    const invalid = rows.querySelector('input:invalid');
+    if (invalid) return showError(Object.assign(new Error('badDuration'), { input: invalid }), card);
+    const index = [...rows.children].indexOf(row);
+    const source = field(card, 'positions');
+    const lines = positionLines(source.value);
+    const [line] = lines.splice(index, 1);
+    const move = button.dataset.do;
+    const destination = index + (move === 'position-up' ? -1 : 1);
+    if (move !== 'position-remove') lines.splice(destination, 0, line);
+    source.value = lines.join('\n');
+    changed();
+    const nextRow = rows.children[move === 'position-remove' ? Math.min(index, lines.length - 1) : destination];
+    const nextButton = nextRow?.querySelector('[data-do=' + move + ']:not(:disabled)');
+    (nextButton || nextRow?.querySelector('input'))?.focus();
+    return;
+  }
   switch (button.dataset.do) {
     case 'pick': pickPositions(card); return;
     case 'up': card.previousElementSibling.before(card); break;
@@ -320,7 +409,21 @@ list.onclick = event => {
   }
   changed();
 };
-$('main').oninput = changed;
+$('main').oninput = event => {
+  const input = event.target;
+  if (input.matches('[data-position-duration]')) {
+    const row = input.closest('li');
+    const rows = row.parentElement;
+    const index = [...rows.children].indexOf(row);
+    const source = field(input.closest('article'), 'positions');
+    const lines = positionLines(source.value);
+    const [target] = lines[index].split(/\s+@\s*/);
+    const seconds = input.validity.badInput ? '0' : input.value;
+    lines[index] = target + (seconds ? ' @ ' + seconds : '');
+    source.value = rows.dataset.source = lines.join('\n');
+  }
+  changed();
+};
 $('#live').onclick = event => {
   const button = event.target.closest('button');
   if (button) perform(() => send(button.dataset.command));
@@ -346,7 +449,7 @@ $('#file').onchange = event => perform(async () => {
   if (!confirm(t('replace'))) return;
   load(config);
   $('#startup').checked = false;
-  notify('imported');
+  changed('imported');
 });
 
 chrome.storage.onChanged.addListener((changes, area) => {
@@ -355,7 +458,48 @@ chrome.storage.onChanged.addListener((changes, area) => {
   render();
 });
 
+function addIncomingPage(incoming) {
+  const duplicate = cards().find(card => {
+    try { return cleanUrl(field(card, 'url').value) === incoming.url; }
+    catch { return false; }
+  });
+  if (duplicate) {
+    notify('pageExists');
+    field(duplicate, 'name').focus();
+    return;
+  }
+  const empty = cards().find(card => !field(card, 'url').value.trim());
+  if (!empty && cards().length >= limit) return notify('pageLimit');
+  const card = empty || addPage(blankPage(cards().length));
+  field(card, 'url').value = incoming.url;
+  field(card, 'name').value = incoming.title;
+  changed('pageAdded');
+  const pick = card.querySelector('[data-do=pick]');
+  (pick.disabled ? field(card, 'name') : pick).focus();
+}
+
 load(saved.config || initialPlaylist());
 $('#startup').checked = saved.startup ?? false;
+const addToken = location.hash.match(/^#add=([\da-f-]{36})$/)?.[1];
+if (addToken) {
+  history.replaceState(null, '', location.pathname);
+  const key = 'addPage:' + addToken;
+  const { [key]: incoming } = await chrome.storage.session.get(key);
+  if (incoming) {
+    await chrome.storage.session.remove(key);
+    addIncomingPage(incoming);
+  }
+}
+chrome.runtime.onMessage.addListener((message, sender, respond) => {
+  if (sender.url !== chrome.runtime.getURL('worker.js') || message?.type !== 'addPageToDraft'
+    || message.targetTab !== editorTab?.id) return;
+  addIncomingPage(message.page);
+  respond(true);
+});
 updateLanguage();
 setInterval(updateClock, 250);
+window.addEventListener('beforeunload', event => {
+  if (!dirty) return;
+  event.preventDefault();
+  event.returnValue = true;
+});

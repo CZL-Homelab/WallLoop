@@ -38,12 +38,20 @@ async function until(predicate, message, timeout = 8000) {
   throw new Error(message);
 }
 
+async function importExample(ui) {
+  ui.once('dialog', dialog => dialog.accept());
+  await ui.setInputFiles('#file', 'examples/two-dashboards.json');
+  await until(async () => (await ui.locator('[name=url]').first().inputValue()).includes('example.com'), 'Import failed');
+}
+
 async function editorTest() {
   const { context, ui } = await launch(resolve('extension'));
   try {
     await ui.setViewportSize({ width: 1366, height: 850 });
     await mkdir('test-results', { recursive: true });
-    assert.equal(await ui.locator('#time').innerText(), '06:00');
+    assert.equal(await ui.locator('article').count(), 1);
+    assert.equal(await ui.locator('[name=pagination]').inputValue(), 'auto');
+    assert.ok(!await ui.locator('#fullscreen').isChecked());
     await ui.screenshot({ path: 'test-results/desktop.png', animations: 'disabled' });
     await ui.click('#language');
     await ui.screenshot({ path: 'test-results/zh-CN.png', animations: 'disabled' });
@@ -52,18 +60,20 @@ async function editorTest() {
     assert.ok(await ui.evaluate(() => document.body.scrollWidth <= innerWidth));
     await ui.click('#play');
     await ui.locator('article.error').waitFor({ timeout: 2000 });
+    assert.equal(await ui.evaluate(() => document.activeElement.name), 'url');
+    assert.ok(await ui.locator('article.error .card-problem').isVisible());
     await ui.click('#add');
-    assert.equal(await ui.locator('article').count(), 3);
+    assert.equal(await ui.locator('article').count(), 2);
     await ui.locator('[data-do=up]').last().click();
-    assert.equal(await ui.locator('[name=name]').nth(1).inputValue(), 'Dashboard C');
+    assert.equal(await ui.locator('[name=name]').first().inputValue(), 'Dashboard B');
     await ui.locator('[data-do=remove]').nth(1).click();
-    ui.on('dialog', dialog => dialog.accept());
-    await ui.setInputFiles('#file', 'examples/two-dashboards.json');
-    await until(async () => (await ui.locator('[name=url]').first().inputValue()).includes('example.com'), 'Import failed');
+    await importExample(ui);
     await ui.click('#save');
+    await until(async () => /Saved|已保存/.test(await ui.locator('#notice').innerText()), 'Playlist was not saved');
     await ui.reload();
     assert.equal(await ui.locator('[name=name]').nth(1).inputValue(), 'Dashboard B');
     assert.equal(await ui.locator('#time').innerText(), '06:00');
+    ui.once('dialog', dialog => dialog.accept());
     const downloaded = ui.waitForEvent('download', { timeout: 3000 });
     await ui.click('#export');
     const backup = await downloaded;
@@ -104,6 +114,7 @@ async function playbackTest() {
     }, 'Wrong tab or scroll offset on page ' + page + ', screen ' + screen, timeout);
   };
   try {
+    await importExample(ui);
     for (let i = 0; i < 2; i++) {
       await ui.locator('[name=url]').nth(i).fill(origin + (i ? '/b' : '/a'));
       if (!realtime) await ui.locator('[name=durationPerPage]').nth(i).fill('1');
@@ -192,7 +203,7 @@ async function pickerTest() {
   const card = index => ui.locator('#pages article').nth(index);
   const openPicker = async index => {
     const opened = context.waitForEvent('page', { timeout: 8000 });
-    await card(index).getByRole('button', { name: 'Pick positions visually' }).click();
+    await card(index).locator('[data-do=pick]').click();
     const page = await opened;
     await page.getByRole('button', { name: 'Capture current view' }).waitFor({ timeout: 8000 });
     return page;
@@ -202,19 +213,20 @@ async function pickerTest() {
     (nested ? document.querySelector('main') : document.scrollingElement).scrollTop = offset;
   }, [nested, offset]);
   try {
+    await ui.click('#add');
     await card(0).locator('[name=url]').fill(origin + '/a');
     await card(1).locator('[name=url]').fill(origin + '/b');
     const abandoned = await openPicker(0);
     await capture(abandoned);
     await abandoned.getByRole('button', { name: 'Cancel', exact: true }).click();
     await until(() => abandoned.isClosed(), 'Cancel did not close the preview');
-    assert.equal(await card(0).locator('[name=pagination]').inputValue(), 'fixed');
+    assert.equal(await card(0).locator('[name=pagination]').inputValue(), 'auto');
 
     const navigated = await openPicker(0);
     await capture(navigated);
     await navigated.goto(origin + '/b');
     await until(() => card(0).locator('[data-do=pick]').isEnabled(), 'Navigation left the picker busy');
-    assert.equal(await card(0).locator('[name=pagination]').inputValue(), 'fixed');
+    assert.equal(await card(0).locator('[name=pagination]').inputValue(), 'auto');
     await navigated.close();
 
     const documentPreview = await openPicker(0);
@@ -222,6 +234,13 @@ async function pickerTest() {
     await capture(documentPreview);
     await documentPreview.getByRole('button', { name: 'Use these positions' }).click();
     await until(() => documentPreview.isClosed(), 'Document preview did not close');
+
+    const replacePreview = await openPicker(0);
+    await scroll(replacePreview, false, 245);
+    await capture(replacePreview);
+    await replacePreview.getByRole('checkbox', { name: /Keep the 1 existing views/ }).uncheck();
+    await replacePreview.getByRole('button', { name: 'Use these positions' }).click();
+    await until(() => replacePreview.isClosed(), 'Replacement preview did not close');
 
     const nestedPreview = await openPicker(1);
     await scroll(nestedPreview, true, 330);
@@ -235,11 +254,30 @@ async function pickerTest() {
     await nestedPreview.getByRole('button', { name: 'Use these positions' }).click();
     await until(() => nestedPreview.isClosed(), 'Nested preview did not close');
 
+    const appendPreview = await openPicker(1);
+    assert.ok(await appendPreview.getByRole('checkbox', { name: /Keep the 2 existing views/ }).isChecked());
+    assert.equal(await appendPreview.evaluate(() => document.querySelector('main').scrollTop), 70);
+    await scroll(appendPreview, true, 120);
+    await capture(appendPreview);
+    await scroll(appendPreview, true, 210);
+    await capture(appendPreview);
+    await appendPreview.getByRole('button', { name: 'Use these positions' }).click();
+    await until(() => appendPreview.isClosed(), 'Append preview did not close');
+    const rows = card(1).locator('.position-list li');
+    await rows.nth(2).getByRole('button', { name: 'Move view up' }).click();
+    await rows.nth(3).getByRole('button', { name: 'Remove view' }).click();
+    await rows.nth(1).locator('input').fill('0');
+    await ui.click('#save');
+    assert.ok(await card(1).locator('.card-problem').isVisible());
+    await rows.nth(1).locator('input').fill('9');
+    await ui.setViewportSize({ width: 390, height: 844 });
+    assert.ok(await ui.evaluate(() => document.body.scrollWidth <= innerWidth));
+
     await ui.click('#save');
     await ui.reload();
     assert.equal(await card(0).locator('[name=pagination]').inputValue(), 'manual');
-    assert.equal(await card(0).locator('[name=positions]').inputValue(), '275px');
-    assert.equal(await card(1).locator('[name=positions]').inputValue(), '330px @ 12\n70px');
+    assert.equal(await card(0).locator('[name=positions]').inputValue(), '245px');
+    assert.equal(await card(1).locator('[name=positions]').inputValue(), '330px @ 12\n120px @ 9\n70px');
     assert.equal(await card(1).locator('[name=container]').inputValue(), 'main');
 
     const waitOffset = (index, screen, offset) => until(async () => {
@@ -250,19 +288,21 @@ async function pickerTest() {
           (nested ? document.querySelector('main') : document.scrollingElement).scrollTop === offset, [index, offset]);
     }, `Captured screen ${index}/${screen} did not play at offset ${offset}`);
     await ui.click('#play');
-    await waitOffset(0, 0, 275);
+    await waitOffset(0, 0, 245);
     await ui.click('[data-command=next]');
     await waitOffset(1, 0, 330);
     const remaining = await ui.evaluate(async () => (await chrome.storage.session.get('player')).player.due - Date.now());
     assert.ok(remaining > 0 && remaining <= 12000);
     await ui.click('[data-command=next]');
-    await waitOffset(1, 1, 70);
-    console.log('Visual capture, cancel, undo, per-screen timing, saving and playback passed.');
+    await waitOffset(1, 1, 120);
+    await ui.click('[data-command=next]');
+    await waitOffset(1, 2, 70);
+    console.log('Visual capture, append, reorder, remove, cancel, undo, per-screen timing, saving and playback passed.');
   } finally { await context.close(); }
 }
 
 async function toolbarTest() {
-  const { context, ui, worker } = await launch(folder);
+  const { context, ui: firstEditor, worker } = await launch(folder);
   try {
     const tab = await context.newPage();
     await tab.goto(origin + '/a');
@@ -302,16 +342,31 @@ async function toolbarTest() {
     await action();
     await panel.waitFor({ state: 'visible', timeout: 5000 });
     assert.deepEqual(await panel.boundingBox(), moved);
-    await ui.locator('[name=url]').first().fill(origin + '/a');
-    await ui.locator('[name=url]').last().fill(origin + '/b');
-    await ui.click('#save');
-    await until(() => ui.locator('#notice').innerText().then(text => text.includes('Saved')), 'Playlist was not saved');
     const opened = context.waitForEvent('page', { timeout: 5000 });
     await click('settings');
     const settings = await opened;
-    await settings.waitForURL(ui.url());
+    const editorUrl = firstEditor.url();
+    await settings.waitForURL(editorUrl);
     assert.ok(await panel.isVisible());
     await settings.close();
+    await firstEditor.close();
+
+    await tab.bringToFront();
+    const added = context.waitForEvent('page', { timeout: 5000 });
+    await click('addCurrent');
+    const ui = await added;
+    await ui.waitForURL(editorUrl);
+    await until(async () => (await ui.locator('[name=url]').inputValue()) === tab.url(), 'Current URL was not copied into the draft');
+    assert.equal(await ui.locator('[name=name]').inputValue(), 'Dashboard A');
+    await ui.locator('[name=name]').fill('My dashboard');
+    assert.equal(context.pages().filter(page => page.url() === ui.url()).length, 1);
+    await tab.bringToFront();
+    await click('addCurrent');
+    await until(async () => (await ui.locator('#notice').innerText()).includes('already'), 'Duplicate page was not detected');
+    assert.equal(await ui.locator('article').count(), 1);
+    assert.equal(await ui.locator('[name=name]').inputValue(), 'My dashboard');
+    await ui.click('#save');
+    await until(() => ui.locator('#notice').innerText().then(text => text.includes('Saved')), 'Playlist was not saved');
 
     const state = () => ui.evaluate(async () => (await chrome.storage.session.get('player')).player);
     await tab.bringToFront();
@@ -335,7 +390,7 @@ async function toolbarTest() {
     await fallback;
     await until(() => context.pages().filter(page => page.url() === ui.url()).length === 2,
       'Toolbar did not open the editor on a restricted page');
-    console.log('Floating controls, drag, toggle, new settings tab, playback commands and restricted-page fallback passed.');
+    console.log('Floating controls, adding the current page to a new or existing draft, playback commands and restricted-page fallback passed.');
   } finally { await context.close(); }
 }
 
