@@ -1,40 +1,68 @@
-# WallLoop
+<h1 align="center"><img src="extension/icons/128.png" width="40" alt="" align="absmiddle"> WallLoop</h1>
 
-[简体中文](docs/README.zh-CN.md) · [Contributing](CONTRIBUTING.md) · [Security & privacy](SECURITY.md)
+<p align="center">
+  <strong>Turn long dashboards into a live, screen-by-screen slideshow.</strong><br>
+  Keep your Chrome session, save playlists locally and run without a server.
+</p>
 
-WallLoop turns long, live dashboards into a rotating display. It opens each URL in its own tab, scrolls to a position, holds it for the time you choose, then moves on. Charts keep running in the browser and use the current profile’s sign-in session.
+<p align="center">
+  <a href="https://github.com/CZL-Homelab/WallLoop/actions/workflows/checks.yml"><img alt="Checks" src="https://github.com/CZL-Homelab/WallLoop/actions/workflows/checks.yml/badge.svg?branch=main"></a>
+  <a href="extension/manifest.json"><img alt="Chrome 120+" src="https://img.shields.io/badge/Chrome-120%2B-6249D9?logo=googlechrome&amp;logoColor=white"></a>
+  <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/License-MIT-10846E"></a>
+</p>
 
-![WallLoop's two-page playlist editor with a six-minute preview](docs/playlist.png)
+<p align="center">
+  <a href="https://github.com/CZL-Homelab/WallLoop/releases/latest"><strong>Download extension</strong></a> ·
+  <a href="#quick-start">Quick start</a> ·
+  <a href="examples/two-dashboards.json">Example playlist</a> ·
+  <a href="CONTRIBUTING.md">Contribute</a> ·
+  <a href="docs/README.zh-CN.md">简体中文</a>
+</p>
 
-## Start in Chrome
+![WallLoop playlist with two example dashboards, seven screens and a six-minute loop](docs/playlist.png)
 
-1. [Download the source ZIP](https://github.com/CZL-Homelab/WallLoop/archive/refs/heads/main.zip) and extract it to a folder you plan to keep. Alternatively, clone this repository.
-2. Open `chrome://extensions` in Chrome 120 or later. Enable **Developer mode**, choose **Load unpacked**, and select the **`extension/`** folder containing `manifest.json`. No build tools are needed.
-3. Sign in to your dashboards using the same browser profile. On a dashboard, click the WallLoop toolbar icon and choose **Add this page** to open the editor with its address and title filled in. **Full settings** opens your current playlist in a new tab.
-4. Choose **Start** and approve access to the sites you recognize. WallLoop saves the playlist and plays it in your current Chrome window. It reuses matching tabs and opens tabs for missing pages. **Read tabs in this window** can fill the playlist from open web tabs after you grant access to their addresses and titles.
+## Quick start
 
-The editor starts with one blank page using automatic pagination. You can import the [two-dashboard example](examples/two-dashboards.json) and replace its placeholder URLs to try the following playlist.
+1. Download the `WallLoop-v*.zip` asset from the [latest release](https://github.com/CZL-Homelab/WallLoop/releases/latest) and extract it somewhere permanent. No build tools are needed.
+2. Open `chrome://extensions` in **Chrome 120+**. Enable **Developer mode**, choose **Load unpacked** and select the extracted folder containing `manifest.json`. For a source checkout, select its `extension/` subfolder.
+3. Sign in to a dashboard. Click WallLoop on the toolbar and choose **Add this page** to copy its title and address into the draft. **Full settings** opens your playlist.
+4. Click **Start** and approve the sites you recognize. WallLoop saves the playlist, reuses matching tabs in the current window and opens missing pages.
 
-| Page | Scroll positions | Hold per screen | Subtotal |
+> [!TIP]
+> The editor starts with one blank page in automatic mode. Use **Read tabs in this window** to add open pages or import the example below and replace its URLs. Set both example dwell times to **3 seconds** to try all seven screens in about 21 seconds.
+
+<details>
+<summary><strong>Try it without a Grafana account</strong></summary>
+
+With Node.js 22 or 24, run `npm run demo` from the project root. Paste the two URLs printed in the terminal into WallLoop. The first fixture scrolls the document and the second scrolls inside a nested container. Press `Ctrl+C` in the terminal to stop the demo.
+
+</details>
+
+## How a loop works
+
+WallLoop keeps the original tabs open so charts can update between stops. The [sample playlist](examples/two-dashboards.json) starts at the top of the first dashboard, visits seven positions, then returns to the beginning. Replace the example URLs before playing.
+
+| Dashboard | Scroll positions | Per screen | Total |
 | --- | --- | ---: | ---: |
-| A | 0%, 25%, 50%, 75%, 100% | 60 s | 5 min |
-| B | 0%, 100% | 30 s | 1 min |
+| Infrastructure overview | 0% → 25% → 50% → 75% → 100% | 60 s | 5 min |
+| Service health | 0% → 100% | 30 s | 1 min |
 
-With looping enabled, B’s final screen returns to the top of A. For a quick test, set both dwell times to 3 seconds. The seven screens take about 21 seconds plus loading time.
+### Choose where to stop
 
-## Adjust the display
-
-| Mode | Behavior | When to use it |
+| Mode | Best for | How it works |
 | --- | --- | --- |
-| Fixed count | Spaces the chosen number of stops evenly over the **scrollable distance**. One stop means the top. | You know how many screens you want. Tall pages can have gaps if you choose too few stops. |
-| Automatic | Advances by the visible height minus any overlap. The last stop aligns with the bottom. | You want to cover the full page, even if its height changes. |
-| Positions | Plays the views you capture from the live page. | You want to align panel headings or vary the dwell time for individual screens. |
+| **Automatic** | Covering every part of a changing dashboard | Moves one viewport at a time, minus optional overlap. The final screen aligns with the bottom. |
+| **Fixed count** | Keeping a predictable loop length | Spreads stops evenly over the scrollable distance. Choose enough stops to avoid gaps. |
+| **Positions** | Aligning panel headings and varying dwell times | Capture views directly or enter percentages, pixel offsets and CSS selectors. |
 
-Enter the page URL and choose **Pick positions visually**. In the preview window, scroll to the view you want and choose **Capture current view**. Leave the seconds field empty to use the page’s default, or enter a time for that view. Choose **Use these positions** to return to the editor. To add more views later, choose **Capture more views**. The picker opens at the last recorded position and keeps existing views by default. Back in the editor, reorder, remove or change the dwell time of individual views before saving or playing.
+**From the dashboard.** Click the toolbar icon and drag the floating controls by their header. Scroll and choose **Capture current position** for each view. Inspect offsets, percentages and the scroll area under **Position details**. **Save positions** updates the playlist. **Export positions** downloads JSON for that dashboard.
 
-While already on a dashboard, use **Capture current position** in the floating controls to collect views without leaving the tab. Inspect the pixel offsets, percentages and scroll area under **Position details**. **Save positions** adds the captures to the playlist, and **Export positions** downloads a JSON file for that dashboard.
+**From the editor.** Enter a URL and choose **Pick positions visually**. Scroll in the preview tab and click **Capture current view**. Set an optional dwell time per view. Choose **Use these positions** to reorder, remove or retime views in the editor. **Capture more views** keeps earlier positions by default.
 
-Captured positions use pixel offsets in the selected scroll area. Under **Edit positions manually** you can also use percentages and CSS selectors. The following settings hold the top for 10 seconds, use the page default at 800 pixels, then show the element matching `#services` for 45 seconds.
+<details>
+<summary><strong>Example with different dwell times on one page</strong></summary>
+
+Choose **Positions → Edit positions manually** and enter the following three lines.
 
 ```text
 0% @ 10
@@ -42,27 +70,46 @@ Captured positions use pixel offsets in the selected scroll area. Under **Edit p
 #services @ 45
 ```
 
-**Grafana and other dashboards.** Open a dashboard directly in the browser. If the outer page stays still, WallLoop looks for a large scrollable area inside the main frame. For an incorrect match, open **Advanced settings** and specify the CSS selector of the scrolling container. Use **Automatic** with some overlap if a fixed header cuts off panel titles. For panels that update themselves, leave whole-page reloading at 0.
+The top stays visible for 10 seconds. The next stop uses the page default at 800 pixels. The final stop holds the element matching `#services` for 45 seconds.
 
-**Timing and controls.** Drag the floating controls by their header to move them. Click the toolbar icon again or use the close button to hide them. On browser pages that block extensions from adding controls, the toolbar icon opens the editor directly. Each page can reload independently at intervals of at least 5 seconds. Pause suspends rotation and scheduled reloads. Resuming restarts the reload intervals. The browser may delay background work or suspend a sleeping display.
+</details>
 
-| Default shortcut | Action |
-| --- | --- |
-| `Alt + Shift + P` | Pause or resume |
-| `Alt + Shift + ←` / `→` | Previous or next screen |
-| `Alt + Shift + S` | Stop playback |
+## Playback controls
 
-Check `chrome://extensions/shortcuts` for conflicts. Stopping or finishing a single pass closes tabs WallLoop opened for playback and keeps your original tabs. Closing or moving a playback tab yourself stops the session. The startup switch can start the saved playlist when Chrome opens.
+<table>
+<tr>
+<td width="41%" align="center"><img src="docs/player.png" width="295" alt="Playing screen 3 of 5 with 59 seconds left"></td>
+<td valign="middle">
+<p>Return to the editor to see the countdown, switch screens or return to the active dashboard.</p>
+<p><kbd>Alt</kbd> + <kbd>Shift</kbd> + <kbd>P</kbd> &nbsp; Pause or resume</p>
+<p><kbd>Alt</kbd> + <kbd>Shift</kbd> + <kbd>←</kbd> &nbsp; Previous screen</p>
+<p><kbd>Alt</kbd> + <kbd>Shift</kbd> + <kbd>→</kbd> &nbsp; Next screen</p>
+<p><kbd>Alt</kbd> + <kbd>Shift</kbd> + <kbd>S</kbd> &nbsp; Stop playback</p>
+</td>
+</tr>
+</table>
 
-## Test without a dashboard
+Change shortcuts at `chrome://extensions/shortcuts`. Pause also suspends scheduled reloads. Resuming restarts the reload intervals.
 
-With Node.js 22 or 24 installed, run `npm run demo` in the repository root. Use the two loopback URLs printed in the terminal. The first page has five document-height screens and the second has a two-screen nested scroll area. Press `Ctrl+C` to stop the demo server. See [the test guide](CONTRIBUTING.md) for automated checks.
+<details>
+<summary><strong>Window behavior and startup</strong></summary>
 
-## Privacy and limits
+Stopping or finishing a pass keeps your original tabs. Only tabs created for playback that still match the exact configured URL are closed. Moving or closing a playback tab ends the session. If the site redirects to a different path, sign in and return to the configured dashboard path or update the playlist URL. **Play on browser startup** is off by default and starts the saved playlist at the first screen.
 
-- Settings are stored locally. The extension has no backend, telemetry or runtime dependencies. Each dashboard still makes its normal network requests. Use a read-only account and a dedicated display profile.
-- **Keep exported JSON private.** It contains full URLs, names and selectors. Avoid signed links or tokens. Imported lists open as drafts. Review every URL before starting. See [the data and permission guide](SECURITY.md).
-- This first version supports one active playlist of up to 32 HTTP(S) pages per profile. Save separate playlists as private JSON backups. Multiple simultaneous windows, cross-frame scrolling and closed shadow roots are outside the current scope.
-- Dynamic layouts, sign-in redirects and virtualized dashboards may need manual adjustment. If a page cannot be positioned after retries, check the editor for a message and resume after correcting the page or sign-in.
+</details>
 
-WallLoop is available under the [MIT License](LICENSE). Contributions and bug reports with synthetic examples are welcome.
+## Grafana tips
+
+- **The countdown moves but the page stays still.** WallLoop looks for a large scrollable area in the main frame. If it picks the wrong one, set **Advanced settings → Scroll container selector** to the CSS selector of the element that scrolls.
+- **Panel titles are cut off.** Try **Automatic** with enough overlap to clear the sticky header. Use **Positions** to target specific headings.
+- **Charts keep reloading.** Leave the page reload interval at `0` if the dashboard refreshes itself. Otherwise, choose at least 5 seconds.
+
+One playlist can run per profile, with up to 32 HTTP(S) pages. Cross-frame scrolling and closed shadow roots are unsupported. Sleep, browser throttling and virtualized content can affect timing and positioning.
+
+## Privacy and community
+
+WallLoop stores settings in the current browser profile. It has no telemetry or remote configuration service. Dashboards still make their usual network requests. Use a read-only account on shared displays.
+
+**Keep exports private.** JSON backups contain full URLs, names and selectors. Review imported URLs before playing. Never include signed links, tokens or live dashboard captures in public reports.
+
+[Get help](SUPPORT.md) · [Report a bug](https://github.com/CZL-Homelab/WallLoop/issues/new?template=bug.yml) · [Suggest a feature](https://github.com/CZL-Homelab/WallLoop/issues/new?template=feature.yml) · [Security policy](SECURITY.md) · [Code of conduct](CODE_OF_CONDUCT.md) · [MIT license](LICENSE)

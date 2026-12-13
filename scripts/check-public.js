@@ -25,7 +25,7 @@ const files = git('ls-files', '--cached', '-z').split('\0').filter(Boolean);
 for (const path of files) {
   if (patterns.get('local artifact').test(path)) flag(path, 'local artifact');
   if (extname(path) === '.png' && (/^extension\/icons\/(16|32|48|128)\.png$/.test(path)
-    || path === 'docs/playlist.png')) continue;
+    || /^docs\/(playlist|player)(-zh-CN)?\.png$/.test(path))) continue;
   const content = git('show', ':' + path);
   if (content.includes('\0')) flag(path, 'binary');
   content.split(/\r?\n/).forEach((line, i) => {

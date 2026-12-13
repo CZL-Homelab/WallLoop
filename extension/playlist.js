@@ -68,7 +68,8 @@ export function parsePositions(text) {
     const duration = seconds === undefined ? null : number(Number(seconds), 1, 86400, 'badDuration');
     const match = /^(\d+(?:\.\d+)?)(%|px)$/.exec(target);
     if (!match) {
-      requireValue(!/^[+\-.\d]/.test(target), 'badPosition');
+      // A leading dot may introduce a CSS class. Reject malformed numeric offsets.
+      requireValue(!/^(?:\+|-?\.?\d|\.$)/.test(target), 'badPosition');
       return { type: 'selector', value: target, duration };
     }
     const value = Number(match[1]);

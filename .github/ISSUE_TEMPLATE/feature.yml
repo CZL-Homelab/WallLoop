@@ -1,0 +1,27 @@
+name: Feature request
+description: Suggest an improvement to the display, editor or workflow.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        English and Chinese are welcome. This issue is public. Use fictional examples and omit private URLs and dashboard data.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: Describe the display setup and what is difficult today.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: What should WallLoop do?
+      description: A short example with expected screen positions or timing is useful.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives or workarounds
+      description: If you tried an existing option, explain where it fell short.

@@ -83,6 +83,16 @@ async function editorTest() {
     assert.equal(exported.startup, undefined);
     assert.deepEqual(exported, await ui.evaluate(async () => (await chrome.storage.local.get('config')).config));
     assert.equal(await ui.evaluate(async () => (await chrome.permissions.getAll()).origins.length), 0);
+    await ui.evaluate(() => chrome.storage.local.set({ startup: true }));
+    await until(() => ui.locator('#startup').isChecked(), 'Startup switch was stale in an open editor');
+    await ui.evaluate(() => chrome.storage.local.set({ startup: false }));
+    await until(async () => !await ui.locator('#startup').isChecked(), 'Startup switch did not reset');
+    await ui.locator('[name=name]').first().fill('Local draft');
+    await ui.evaluate(() => chrome.storage.local.set({ startup: true }));
+    await ui.click('#save');
+    await until(async () => /updated elsewhere|已在别处更新/.test(await ui.locator('#notice').innerText()),
+      'A stale draft must not overwrite the startup preference');
+    assert.equal(await ui.evaluate(async () => (await chrome.storage.local.get('startup')).startup), true);
     console.log('Unmodified extension loaded. Responsive editor, import, export, save and zero initial host grants passed.');
   } finally { await context.close(); }
 }
@@ -151,7 +161,7 @@ async function playbackTest() {
     await ui.locator('[name=durationPerPage]').first().fill('15');
     await ui.locator('[name=pagination]').last().selectOption('manual');
     await ui.locator('.position-text summary').last().click();
-    await ui.locator('[name=positions]').last().fill('#panel-2 @ 10\n0px');
+    await ui.locator('[name=positions]').last().fill('.scroll-area > #panel-2 @ 10\n0px');
     await ui.locator('.advanced summary').last().click();
     await ui.locator('[name=container]').last().fill('.scroll-area');
     await ui.locator('[name=refreshInterval]').last().fill('5');
@@ -195,6 +205,16 @@ async function playbackTest() {
     }), 'Overlap was not applied');
     await until(async () => !(await state()) && !dashboard(1), 'Single pass did not finish');
     assert.ok(!unrelated.isClosed());
+    await ui.locator('[name=durationPerPage]').fill('30');
+    await ui.click('#play');
+    await until(async () => (await state())?.due && dashboard(1), 'Second playback failed');
+    const navigated = dashboard(1);
+    await navigated.goto(origin + '/a');
+    await until(async () => (await state())?.problem === 'redirect', 'Unrelated route was still controlled');
+    await command('stop');
+    await until(async () => !(await state()), 'Stop after navigation failed');
+    await ui.evaluate(() => chrome.runtime.sendMessage({ type: 'stop' }));
+    assert.ok(!navigated.isClosed(), 'Stop closed a tab that navigated elsewhere');
     console.log('Nested automatic detection, overlap, single pass and unrelated tab isolation passed.');
   } catch (error) {
     console.error(await ui.locator('#problem').innerText(), await ui.locator('#notice').innerText(),

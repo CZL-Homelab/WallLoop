@@ -1,0 +1,21 @@
+name: Usage question
+description: Ask about installation, pagination, controls or site access.
+labels: ["question"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        English and Chinese are welcome. Please read the [support guide](https://github.com/CZL-Homelab/WallLoop/blob/main/SUPPORT.md) first.
+        This question is public. Use fictional addresses and keep private settings, exports and screenshots off the issue.
+  - type: textarea
+    id: question
+    attributes:
+      label: What would you like help with?
+      description: Describe the result you want and what you have tried.
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Browser, OS and WallLoop version
+      description: Include version numbers if they are relevant.

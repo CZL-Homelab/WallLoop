@@ -1,17 +1,24 @@
 name: Bug report
 description: Report a reproducible issue using synthetic data.
+labels: ["bug"]
 body:
   - type: markdown
     attributes:
       value: |
         This report is public. Please remove real URLs, credentials, dashboard IDs, hostnames and identifying screenshots.
-        For security issues, follow SECURITY.md instead.
+        For security issues, [report privately](https://github.com/CZL-Homelab/WallLoop/security/advisories/new).
+        English and Chinese are welcome.
   - type: input
     id: version
     attributes:
       label: WallLoop, browser and OS versions
     validations:
       required: true
+  - type: textarea
+    id: layout
+    attributes:
+      label: Pagination mode and page layout
+      description: Mention the dwell time, fullscreen setting and whether the document or a nested area scrolls.
   - type: textarea
     id: steps
     attributes:

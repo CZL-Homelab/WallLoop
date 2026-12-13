@@ -278,11 +278,14 @@ async function save(play) {
     if (!granted) throw new Error('permission');
   }
   await writePlaylist(async () => {
-    const { config: latest, quickCaptures = [] } = await chrome.storage.local.get(['config', 'quickCaptures']);
+    const { config: latest, startup: latestStartup = false, quickCaptures = [] } =
+      await chrome.storage.local.get(['config', 'startup', 'quickCaptures']);
+    if (latestStartup !== (saved.startup ?? false) && latestStartup !== startup) throw new Error('configChanged');
     const sameConfig = (a, b) => JSON.stringify(a && normalize(a)) === JSON.stringify(b && normalize(b));
     if (!sameConfig(latest, saved.config) && !sameConfig(latest, config)) throw new Error('configChanged');
     await chrome.storage.local.set({ config, startup, quickCaptures: quickCaptures.filter(item => !captures.has(item.id)) });
     saved.config = config;
+    saved.startup = startup;
   });
   dirty = editVersion !== version;
   notify(dirty ? 'unsaved' : 'saved');
@@ -492,6 +495,10 @@ $('#file').onchange = event => perform(async () => {
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === 'local') {
     const popupSave = changes.quickSave?.newValue;
+    if (changes.startup && !dirty && !busy) {
+      saved.startup = changes.startup.newValue ?? false;
+      $('#startup').checked = saved.startup;
+    }
     if (changes.config && !dirty && !busy) {
       saved.config = changes.config.newValue;
       load(saved.config || initialPlaylist());

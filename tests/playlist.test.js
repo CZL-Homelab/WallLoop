@@ -72,6 +72,7 @@ test('reject invalid shapes, page counts, intervals and flags', () => {
 });
 
 test('manual positions support per-screen timing and selector whitespace', () => {
+  assert.equal(parsePositions('.panel-title @ 12')[0].value, '.panel-title');
   const { pages: [page] } = withPage({ pagination: 'manual', positions: '0% @ 2\n\n720px\nmain .panel @ 30' });
   assert.deepEqual(parsePositions(page.positions).map(p => p.value), [0, 720, 'main .panel']);
   assert.deepEqual([0, 1, 2].map(i => dwell(page, i)), [2, 60, 30]);

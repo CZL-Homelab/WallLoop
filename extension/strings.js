@@ -90,7 +90,7 @@ const strings = {
   noContainer: ['未找到滚动区域。请检查选择器或等待页面加载。', 'Scroll container missing. Check the selector or wait for loading.'],
   noTarget: ['未找到指定位置的元素。', 'The target element could not be found.'],
   flat: ['未检测到滚动距离。若内容没有翻屏，请在高级设置中指定滚动区域。', 'No scroll range detected. Set the container under Advanced settings if needed.'],
-  redirect: ['网页跳转或无法访问。请在播放窗口完成登录后继续。', 'Redirected or inaccessible. Sign in in the player, then resume.'],
+  redirect: ['网页已跳转或无法访问。请完成登录并回到配置的看板路径，再继续。', 'Page changed or inaccessible. Sign in and return to the configured dashboard path, then resume.'],
   closed: ['播放标签页已关闭或移出窗口，轮播已停止。', 'A playback tab was closed or moved. Playback stopped.'],
   failed: ['操作失败，请检查设置和站点权限后重试。', 'Operation failed. Check the settings and site access.'],
 };

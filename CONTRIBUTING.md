@@ -2,6 +2,15 @@
 
 Use a small branch and explain the behavior you changed. Include a failing example or regression test where possible. Please keep the extension loadable without a build step and avoid adding runtime dependencies or broad permissions.
 
+## Start here
+
+1. Read the [community guidelines](CODE_OF_CONDUCT.md) and [search existing issues](https://github.com/CZL-Homelab/WallLoop/issues). Small fixes can go directly to a pull request. For a larger change, [describe the use case](https://github.com/CZL-Homelab/WallLoop/issues/new?template=feature.yml) first.
+2. Fork the repository, clone your fork and create a branch from the latest `main`. Use a separate browser profile with fictional data. Load the `extension/` directory using the [installation guide](README.md#quick-start).
+3. Use `npm run demo` to exercise both document and nested scrolling. Reload the extension after editing its worker or manifest. Check both interface languages for changes to the editor.
+4. Open a pull request against `CZL-Homelab/WallLoop:main` and include the checks you ran. English and Chinese are both welcome.
+
+For security findings, use [private reporting](SECURITY.md) instead of a public pull request.
+
 ## Local workflow
 
 Use Node.js 22 or 24 for development. From the project root run
@@ -16,6 +25,12 @@ npm run test:browser
 On a fresh Linux machine, use `npx playwright install --with-deps chromium --no-shell` to install browser dependencies as well. For a six-minute timing check, run `npm run test:browser -- --realtime`.
 
 The browser suite launches a temporary Chromium profile. It first loads the original manifest for editor checks. Playback runs against two synthetic HTTP pages with only their loopback origin pre-granted in a temporary copy. Verify the interactive permission prompt manually with the original extension before a release. Browser test screenshots stay in the ignored `test-results/` directory.
+
+## Refresh the README screenshots
+
+Run `npm run screenshots` after installing Playwright Chromium. The script uses a temporary extension copy, an isolated profile and intercepted example-domain requests. It generates English and Chinese versions of the playlist and playback controls in `test-results/`.
+
+Review each PNG at full size. Check the addresses, labels and panel state, then copy only the four reviewed `playlist` and `player` PNGs into `docs/`. The documentation uses relative paths so it also works in forks. Keep the original filenames and update both README files if the UI changes.
 
 ## Code map
 

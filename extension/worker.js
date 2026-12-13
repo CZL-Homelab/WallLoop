@@ -58,7 +58,13 @@ async function ownedTab(player, index) {
 }
 
 function matches(tab, page) {
-  try { return new URL(tab.url).origin === new URL(page.url).origin; }
+  // Dashboard apps often update query parameters while running. A different
+  // route, however, may be an unrelated page or a login screen.
+  try {
+    const actual = new URL(tab.pendingUrl || tab.url);
+    const expected = new URL(page.url);
+    return actual.origin === expected.origin && actual.pathname === expected.pathname;
+  }
   catch { return false; }
 }
 
@@ -68,9 +74,9 @@ async function stop(player) {
   const [active] = await chrome.tabs.query({ windowId: player.windowId, active: true });
   // Never close the entire window. It may now contain unrelated tabs.
   for (const [i, page] of player.config.pages.entries()) {
-    if (player.createdTabs && !player.createdTabs.includes(player.tabs[i])) continue;
+    if (!player.createdTabs?.includes(player.tabs[i])) continue;
     const tab = await ownedTab(player, i);
-    if (tab && (matches(tab, page) || tab.pendingUrl === page.url)) {
+    if (tab && (tab.pendingUrl || tab.url) === page.url) {
       await chrome.tabs.remove(tab.id).catch(() => {});
     }
   }

@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability privately
+    url: https://github.com/CZL-Homelab/WallLoop/security/advisories/new
+    about: Keep security findings and sensitive data out of public issues.
+  - name: Installation and troubleshooting
+    url: https://github.com/CZL-Homelab/WallLoop/blob/main/SUPPORT.md
+    about: Check the setup guide and try the local demo before filing a report.
+  - name: 中文安装与使用说明
+    url: https://github.com/CZL-Homelab/WallLoop/blob/main/docs/README.zh-CN.md
+    about: 查看安装步骤、快捷键和 Grafana 使用提示。
