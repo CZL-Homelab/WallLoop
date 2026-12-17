@@ -262,7 +262,9 @@ async function perform(action) {
 }
 
 async function send(type, config) {
-  if (!await chrome.runtime.sendMessage({ type, config })) throw new Error('failed');
+  const result = await chrome.runtime.sendMessage({ type, config }).catch(() => null);
+  if (!result) throw new Error('panelOffline');
+  if (result.error) throw new Error(result.error);
 }
 
 async function save(play) {

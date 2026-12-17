@@ -108,7 +108,10 @@ async function playbackTest() {
   delete manifest.optional_permissions;
   await writeFile(path, JSON.stringify(manifest));
   // Headless Chromium cannot click browser chrome. Expose the same toolbar handler in this copy.
-  await appendFile(join(folder, 'worker.js'), '\nglobalThis.testToolbar = toolbar;\n');
+  await appendFile(join(folder, 'worker.js'), `
+    globalThis.testToolbar = toolbar;
+    chrome.runtime.onConnect.addListener(port => { globalThis.testPort = port; });
+  `);
   const { context, ui } = await launch(folder);
   const state = () => ui.evaluate(async () => (await chrome.storage.session.get('player')).player);
   const command = name => ui.locator('[data-command=' + name + ']').evaluate(button => button.click());
@@ -355,14 +358,21 @@ async function toolbarTest() {
       await globalThis.testToolbar(tab);
     }, page.url());
     const panel = tab.locator('[data-wallloop-panel]');
-    const click = async (key, page = tab, protocol = inspect) => {
+    const shadowNode = async (selector, protocol = inspect) => {
       // Chromium's debugger can operate the closed shadow DOM without exposing it to the site.
       const { root } = await protocol.send('DOM.getDocument', { depth: -1, pierce: true });
       const { nodeId } = await protocol.send('DOM.querySelector', { nodeId: root.nodeId, selector: '[data-wallloop-panel]' });
       const { node } = await protocol.send('DOM.describeNode', { nodeId });
       const { nodeId: control } = await protocol.send('DOM.querySelector', {
-        nodeId: node.shadowRoots[0].nodeId, selector: '[data-control="' + key + '"]',
+        nodeId: node.shadowRoots[0].nodeId, selector,
       });
+      return control;
+    };
+    const alert = async () => (await inspect.send('DOM.getOuterHTML', {
+      nodeId: await shadowNode('[role="alert"]'),
+    })).outerHTML;
+    const click = async (key, page = tab, protocol = inspect) => {
+      const control = await shadowNode('[data-control="' + key + '"]', protocol);
       const { model: { border } } = await protocol.send('DOM.getBoxModel', { nodeId: control });
       await page.mouse.click((border[0] + border[4]) / 2, (border[1] + border[5]) / 2);
     };
@@ -445,6 +455,88 @@ async function toolbarTest() {
     await click('stop');
     await until(async () => !(await state()), 'Panel did not stop playback');
     assert.ok(!tab.isClosed());
+
+    // Exercise the same floating controls with Chrome temporarily refusing tab edits.
+    // Fault injection runs only in the isolated test worker, never in the extension.
+    const block = (method, failures) => worker.evaluate(([method, failures]) => {
+      const original = chrome.tabs[method];
+      chrome.tabs[method] = async (...args) => {
+        if (--failures === 0) chrome.tabs[method] = original;
+        throw new Error('Tabs cannot be edited right now (user may be dragging a tab).');
+      };
+    }, [method, failures]);
+    const { config } = await getLocal();
+    const first = { ...config.pages[0], positions: '175px', durationPerPage: 3 };
+    const two = { ...config, pages: [first, { ...first, url: origin + '/b' }] };
+    const setConfig = config => ui.evaluate(config => chrome.storage.local.set({ config }), config);
+    const session = () => ui.evaluate(() => chrome.storage.session.get(['player', 'problem']));
+    await setConfig(two);
+    await block('create', 2);
+    await click('play');
+    await until(async () => {
+      const { player, problem } = await session();
+      return player?.due || problem;
+    }, 'Play never settled after a temporary tab lock');
+    assert.ok((await state())?.due, 'Play was lost after a temporary tab lock: ' + await alert());
+    assert.equal((await state()).createdTabs.length, 1);
+    assert.equal(context.pages().length, countBeforeCapture + 1);
+    // No button press: let the first dwell expire while Chrome refuses
+    // activation and the floating panel loses its background connection.
+    await block('update', 4);
+    await worker.evaluate(() => globalThis.testPort.disconnect());
+    await until(async () => (await state())?.paused, 'An automatic transition lost the running session');
+    assert.equal((await state()).problem, 'tabsBusy');
+    await until(async () => (await alert()).includes('busy'), 'The panel did not explain how to recover');
+    await click('toggle');
+    await until(async () => {
+      const p = await state();
+      return p?.page === 1 && p.due && !p.paused && !p.problem
+        && await ui.evaluate(async id => (await chrome.tabs.get(id)).active, p.tabs[1]);
+    }, 'Resume did not activate the pending dashboard');
+    await block('update', 1);
+    await until(async () => {
+      const p = await state();
+      return p?.cycle === 2 && p.page === 0 && p.due && !p.paused && !p.problem;
+    }, 'A brief tab lock stopped the automatic return to the first dashboard');
+    // This editor was opened via #add=...; Chrome retains it in sender.url.
+    assert.equal(await ui.evaluate(() => chrome.runtime.sendMessage({ type: 'stop' })), true);
+    await until(() => context.pages().length === countBeforeCapture, 'Playback left a duplicate tab');
+    assert.ok(!tab.isClosed());
+    await tab.bringToFront();
+    await setConfig({ ...config, pages: [{ ...first, url: 'https://example.com/' }] });
+    await click('play');
+    await until(async () => (await session()).problem === 'permission', 'Missing grant was not identified');
+    assert.equal(context.pages().length, countBeforeCapture);
+    await setConfig({ ...config, pages: [{ ...config.pages[0], durationPerPage: 4 }] });
+    await click('play');
+    await until(async () => (await state())?.due && !(await session()).problem, 'A corrected playlist could not start');
+
+    // Actually stop the MV3 worker mid-dwell. The open panel wakes it on
+    // reconnect. The original deadline must survive without a 30s alarm wait.
+    const sw = await context.newCDPSession(tab);
+    let version;
+    let stopped = false;
+    sw.on('ServiceWorker.workerVersionUpdated', ({ versions }) => {
+      for (const v of versions) if (v.scriptURL === worker.url()) {
+        version = v;
+        if (v.runningStatus === 'stopped') stopped = true;
+      }
+    });
+    await sw.send('ServiceWorker.enable');
+    await until(() => version?.runningStatus === 'running', 'Worker not running');
+    const deadline = (await state()).due;
+    await sw.send('ServiceWorker.stopWorker', { versionId: version.versionId });
+    await until(() => stopped && version.runningStatus === 'running', 'Panel did not wake the worker');
+    await until(async () => (await state())?.screen === 1, 'A worker restart lost the next screen');
+    assert.ok(Date.now() - deadline < 3500, 'Restart reset the screen timer');
+    assert.equal(await tab.evaluate(() => document.scrollingElement.scrollTop), 410);
+    await sw.detach();
+    await click('stop');
+    await until(async () => !(await state()), 'Stop after recovery failed');
+    await setConfig(config);
+    console.log('Real MV3 worker stop, wake and automatic progression at the saved deadline passed.');
+    assert.deepEqual((await getLocal()).config, config);
+    console.log('Floating play, automatic tab contention, panel reconnect, paused retry, grant check and draft-editor stop passed.');
     await click('close');
     await panel.waitFor({ state: 'hidden', timeout: 5000 });
 
@@ -463,9 +555,21 @@ async function toolbarTest() {
     await action(extra);
     await extra.locator('[data-wallloop-panel]').waitFor({ timeout: 5000 });
     await extra.evaluate(() => { document.querySelector('main').scrollTop = 260; });
+    // Lose the acknowledgement after a successful write: recovery must not
+    // capture twice, or leave the control permanently busy.
+    await worker.evaluate(() => {
+      const port = globalThis.testPort;
+      const post = port.postMessage.bind(port);
+      port.postMessage = data => data.done === 'capture' ? port.disconnect() : post(data);
+    });
     await click('capture', extra, nestedProtocol);
     await until(async () => (await getLocal()).quickCaptures.some(item => item.container === 'main' && item.top === 260),
       'The floating controls did not capture the nested scroll area');
+    await delay(1500);
+    assert.equal((await getLocal()).quickCaptures.length, 1);
+    await click('saveCaptures', extra, nestedProtocol);
+    await until(async () => (await getLocal()).quickCaptures.length === 0, 'Lost acknowledgement left panel busy');
+    assert.equal((await getLocal()).config.pages.at(-1).positions, '260px');
 
     const fallback = context.waitForEvent('page', { timeout: 5000 });
     await worker.evaluate(async () => {

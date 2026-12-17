@@ -98,6 +98,13 @@ Stopping or finishing a pass keeps your original tabs. Only tabs created for pla
 
 </details>
 
+### Recovering playback
+
+- **Chrome tabs are busy.** WallLoop retries explicitly refused tab edits three times over about a second. If switching still fails, it pauses with the target and cycle intact. Finish moving tabs and choose **Resume**, or **Start** if playback hasn't begun.
+- **Disconnected panel or timeout.** A visible panel reconnects and reads current state without replaying commands. Check the captured views before retrying. When the extension worker wakes it restores the original deadline; browser sleep can still delay playback.
+- **Updating an unpacked extension.** Save any draft and stop playback. Use **Reload** on the existing WallLoop card in `chrome://extensions`, then refresh dashboards that had an open panel. Don't uninstall: the same extension in the same profile keeps its saved playlist.
+- **Missing site access.** Review the list in **Full settings** and choose **Start** to grant the required sites. No all-sites grant is necessary.
+
 ## Grafana tips
 
 - **The countdown moves but the page stays still.** WallLoop looks for a large scrollable area in the main frame. If it picks the wrong one, set **Advanced settings → Scroll container selector** to the CSS selector of the element that scrolls.

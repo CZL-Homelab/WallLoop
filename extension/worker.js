@@ -11,41 +11,91 @@ let queue = Promise.resolve();
 
 local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
 
+// Browser exceptions can contain private addresses. Send only known codes.
+const problems = ['permission', 'loading', 'unavailable', 'badSelector', 'badOverlap', 'noContainer',
+  'noTarget', 'flat', 'redirect', 'closed', 'failed', 'tabsBusy', 'tabFailed', 'storageFailed',
+  'panelOffline', 'panelExpired', 'panelTimeout', 'pickContainer', 'pickSameContainer', 'pickLimit',
+  'pageLimit', 'credentials', 'badUrl', 'badFile', 'badName', 'badCount', 'badDuration', 'badPosition', 'badRefresh'];
+
+function problemCode(error, fallback = 'failed') {
+  const message = error?.message || '';
+  if (problems.includes(message)) return message;
+  if (/quota|storage.*(?:exceeded|failed)/i.test(message)) return 'storageFailed';
+  if (/cannot access|missing host permission|must request permission/i.test(message)) return 'permission';
+  if (/no (?:frame|document) with|frame .*removed/i.test(message)) return 'unavailable';
+  if (/extension context invalidated/i.test(message)) return 'panelExpired';
+  return fallback;
+}
+
+// Retry only explicit refusals, never an entire command: creating a tab or
+// capturing a position twice would corrupt the user's intended sequence.
+async function tabEdit(edit) {
+  for (const delay of [120, 300, 600, 0]) {
+    try { return await edit(); }
+    catch (error) {
+      if (!/tabs cannot be edited right now|user may be dragging a tab/i.test(error.message)) {
+        throw new Error(problemCode(error, 'tabFailed'));
+      }
+      if (!delay) throw new Error('tabsBusy');
+      await new Promise(resolve => setTimeout(resolve, delay));
+    }
+  }
+}
+
 // Commands, page loads and alarm wakeups may arrive together. Read the latest
 // session inside the queue so only one event can advance a given deadline.
 function enqueue(action) {
-  const task = queue.then(async () => action((await storage.get('player')).player));
-  queue = task.catch(async () => {
-    await finish('failed');
-  });
-  return task;
+  queue = queue.then(async () => {
+    const { player } = await storage.get('player');
+    try {
+      await action(player);
+      return true;
+    } catch (error) {
+      const code = problemCode(error);
+      // A failed command must not discard the active playlist or its tab IDs.
+      // Re-read the last committed state, not a half-applied movement.
+      const latest = (await storage.get('player')).player;
+      if (latest) {
+        if (!latest.paused) pause(latest);
+        latest.problem = code;
+        await persist(latest);
+      } else if (!player) {
+        await finish(code);
+      }
+      return { error: code };
+    }
+  }).catch(() => ({ error: 'storageFailed' }));
+  return queue;
 }
 
-function schedule(player) {
+async function schedule(player, restoring = false) {
   clearTimeout(timer);
   const times = [player.probeAt];
   if (!player.paused) times.push(player.due, ...player.refreshAt);
   const next = Math.min(...times.filter(Boolean));
-  if (!Number.isFinite(next)) return chrome.alarms.clear(alarm);
+  if (!Number.isFinite(next)) return chrome.alarms.clear(alarm).catch(() => {});
   const delay = Math.max(0, next - Date.now());
   // Short waits need sub-alarm precision. An alarm backs up the timeout
   // across MV3 worker suspension, sleep and browser resource pressure.
   timer = setTimeout(tick, delay);
-  return chrome.alarms.create(alarm, { when: Date.now() + Math.max(30000, delay) });
+  // A reconnect must not postpone an earlier backup alarm.
+  if (restoring && await chrome.alarms.get(alarm).catch(() => null)) return;
+  return chrome.alarms.create(alarm, { when: Date.now() + Math.max(30000, delay) }).catch(() => {});
 }
 
 async function persist(player) {
-  await storage.set({ player });
+  await storage.set({ player, problem: '' });
   await schedule(player);
-  await chrome.action.setBadgeBackgroundColor({ color: player.paused ? '#a15209' : '#5943d1' });
-  await chrome.action.setBadgeText({ text: player.paused ? 'II' : String(player.page + 1) });
+  // A cosmetic failure should not stop playback or destroy the session.
+  await chrome.action.setBadgeBackgroundColor({ color: player.paused ? '#a15209' : '#5943d1' }).catch(() => {});
+  await chrome.action.setBadgeText({ text: player.paused ? 'II' : String(player.page + 1) }).catch(() => {});
 }
 
 async function finish(problem = '') {
-  clearTimeout(timer);
-  await chrome.alarms.clear(alarm);
   await storage.set({ player: null, problem });
-  await chrome.action.setBadgeText({ text: problem ? '!' : '' });
+  clearTimeout(timer);
+  await chrome.alarms.clear(alarm).catch(() => {});
+  await chrome.action.setBadgeText({ text: problem ? '!' : '' }).catch(() => {});
 }
 
 function pageAt(player) {
@@ -53,7 +103,10 @@ function pageAt(player) {
 }
 
 async function ownedTab(player, index) {
-  const tab = await chrome.tabs.get(player.tabs[index]).catch(() => null);
+  const tab = await chrome.tabs.get(player.tabs[index]).catch(error => {
+    if (/no tab with id/i.test(error.message)) return null;
+    throw new Error(problemCode(error, 'tabFailed'));
+  });
   return tab?.windowId === player.windowId ? tab : null;
 }
 
@@ -71,7 +124,7 @@ function matches(tab, page) {
 async function stop(player) {
   await finish();
   if (!player) return;
-  const [active] = await chrome.tabs.query({ windowId: player.windowId, active: true });
+  const [active] = await chrome.tabs.query({ windowId: player.windowId, active: true }).catch(() => []);
   // Never close the entire window. It may now contain unrelated tabs.
   for (const [i, page] of player.config.pages.entries()) {
     if (!player.createdTabs?.includes(player.tabs[i])) continue;
@@ -136,7 +189,18 @@ async function measure(player, tab) {
 async function show(player, activate = false) {
   const tab = await ownedTab(player, player.page);
   if (!tab) return finish('closed');
-  if (activate && !tab.active) await chrome.tabs.update(tab.id, { active: true });
+  if (activate && !tab.active) {
+    try {
+      await tabEdit(() => chrome.tabs.update(tab.id, { active: true }));
+    } catch (error) {
+      if (!player.paused) pause(player);
+      player.probeAt = null;
+      player.needsActivation = true;
+      player.problem = problemCode(error);
+      return persist(player);
+    }
+  }
+  delete player.needsActivation;
   const result = await measure(player, tab);
   const now = Date.now();
   const settling = now < player.settleUntil;
@@ -176,7 +240,7 @@ async function start(raw, windowId) {
     for (const page of config.pages) {
       let tab = existing.find(tab => (tab.pendingUrl || tab.url) === page.url && !tabs.includes(tab.id));
       if (!tab) {
-        tab = await chrome.tabs.create({ windowId: win.id, url: page.url, active: false });
+        tab = await tabEdit(() => chrome.tabs.create({ windowId: win.id, url: page.url, active: false }));
         createdTabs.push(tab.id);
       }
       tabs.push(tab.id);
@@ -195,8 +259,13 @@ async function start(raw, windowId) {
     page: 0, screen: 0, cycle: 1, paused: false, due: null, remaining: null,
   };
   resetProbe(player);
-  await storage.set({ problem: '' });
-  await show(player, true);
+  try {
+    await show(player, true);
+  } catch (error) {
+    if (createdTabs.length) await chrome.tabs.remove(createdTabs).catch(() => {});
+    await restoreWindow(player, true);
+    throw error;
+  }
 }
 
 async function advance(player, step, manual) {
@@ -230,7 +299,7 @@ function tick() {
         if (!tab) return finish('closed');
         const page = player.config.pages[i];
         if (tab.status === 'complete' && matches(tab, page)) {
-          await chrome.tabs.reload(tab.id);
+          await tabEdit(() => chrome.tabs.reload(tab.id));
           if (i === player.page) {
             resetProbe(player);
             player.probeAt = now + 750;
@@ -256,7 +325,7 @@ async function command(player, message) {
     case 'next': return advance(player, 1, true);
     case 'previous': return advance(player, -1, true);
     case 'focus':
-      await chrome.tabs.update(player.tabs[player.page], { active: true });
+      await tabEdit(() => chrome.tabs.update(player.tabs[player.page], { active: true }));
       return chrome.windows.update(player.windowId, { focused: true });
     case 'toggle':
       if (!player.paused) {
@@ -268,12 +337,12 @@ async function command(player, message) {
       player.remaining = null;
       player.refreshAt = player.config.pages.map(refreshTime);
       resetProbe(player);
-      return show(player);
+      return show(player, player.needsActivation);
   }
 }
 
 function openSettings(windowId) {
-  return chrome.tabs.create({ windowId, url: chrome.runtime.getURL('index.html') });
+  return tabEdit(() => chrome.tabs.create({ windowId, url: chrome.runtime.getURL('index.html') }));
 }
 
 async function readCurrentPage(sender) {
@@ -296,7 +365,7 @@ async function addCurrentPage(sender) {
       type: 'addPageToDraft', targetTab: editor.tabId, page: { url, title },
     }).catch(() => false);
     if (accepted) {
-      await chrome.tabs.update(editor.tabId, { active: true });
+      await tabEdit(() => chrome.tabs.update(editor.tabId, { active: true }));
       await chrome.windows.update(editor.windowId, { focused: true });
       return;
     }
@@ -305,7 +374,7 @@ async function addCurrentPage(sender) {
   const key = 'addPage:' + token;
   await storage.set({ [key]: { title, url } });
   try {
-    await chrome.tabs.create({ windowId: tab.windowId, url: chrome.runtime.getURL('index.html#add=' + token) });
+    await tabEdit(() => chrome.tabs.create({ windowId: tab.windowId, url: chrome.runtime.getURL('index.html#add=' + token) }));
   } catch (error) {
     await storage.remove(key);
     throw error;
@@ -363,11 +432,9 @@ async function toolbar(tab) {
   if (!/^https?:/.test(tab.url || '')) return openSettings(tab.windowId);
   const { language = navigator.language.startsWith('zh') ? 'zh' : 'en' } = await local.get('language');
   const keys = ['player', 'dragPlayer', 'idle', 'paused', 'active', 'screens', 'remaining',
-    'play', 'previous', 'next', 'pause', 'resume', 'toggle', 'focus', 'stop', 'settings', 'addCurrent', 'credentials', 'badUrl',
+    'play', 'previous', 'next', 'pause', 'resume', 'toggle', 'focus', 'stop', 'settings', 'addCurrent',
     'capture', 'saveCaptures', 'positionDetails', 'exportPositions', 'captureSummary', 'captureMetrics',
-    'captureScope', 'capturePending', 'saved', 'pickContainer', 'pickSameContainer', 'pickLimit', 'pageLimit',
-    'permission', 'loading', 'unavailable', 'badSelector', 'badOverlap', 'noContainer', 'noTarget',
-    'flat', 'redirect', 'closed', 'failed'];
+    'captureScope', 'capturePending', 'saved', ...problems];
   const labels = Object.fromEntries(keys.map(key => [key, translate(language, key)]));
   labels.close = translate(language, 'closePlayer');
   labels.permission = translate(language, 'panelPermission');
@@ -424,7 +491,7 @@ chrome.runtime.onConnect.addListener(port => {
     try {
       const [state, positions] = await Promise.all([panelState(), currentCaptures(sender).catch(() => null)]);
       if (latest === revision) send({ state, positions });
-    } catch { send({ error: true }); }
+    } catch (error) { if (latest === revision) send({ stateError: problemCode(error, 'storageFailed') }); }
   }
   function changed(changes, area) {
     if ((area === 'session' && (changes.player || changes.problem)) || (area === 'local' && (changes.config || changes.quickCaptures))) update();
@@ -441,17 +508,22 @@ chrome.runtime.onConnect.addListener(port => {
   });
   port.onMessage.addListener(async action => {
     try {
-      await panelCommand(action, sender);
-      send({ done: action });
+      const result = await panelCommand(action, sender);
+      send(result?.error ? { error: result.error } : { done: action });
     } catch (error) {
-      send({ error: error.message });
+      send({ error: problemCode(error, action === 'capture' ? 'unavailable' : 'failed') });
     }
   });
   update();
 });
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
-  if (sender.url !== chrome.runtime.getURL('index.html')) return;
-  enqueue(player => command(player, { ...message, windowId: sender.tab?.windowId })).then(() => respond(true), () => respond(false));
+  // Chromium may keep the original #add token in sender.url even after
+  // the editor strips it with history.replaceState. Trust only our top-level
+  // editor, allowing exactly the draft fragment we generate ourselves.
+  const editor = chrome.runtime.getURL('index.html');
+  if (sender.id !== chrome.runtime.id || sender.frameId !== 0 || !sender.url?.startsWith(editor)
+    || (sender.url !== editor && !/^#add=[\da-f-]{36}$/.test(sender.url.slice(editor.length)))) return;
+  enqueue(player => command(player, { ...message, windowId: sender.tab?.windowId })).then(respond);
   return true;
 });
 chrome.tabs.onUpdated.addListener((id, change) => {
@@ -471,6 +543,11 @@ function onTabLost(id) {
 }
 chrome.tabs.onRemoved.addListener(onTabLost);
 chrome.tabs.onDetached.addListener(onTabLost);
+// A service-worker wake (e.g. a panel reconnect) is NOT a browser startup.
+// Restore the short timer from the existing session without moving, opening
+// tabs, or restarting a paused player. The queue handles racing alarm events.
+enqueue(async player => { if (player) await schedule(player, true); });
+
 chrome.runtime.onStartup.addListener(() => enqueue(async player => {
   const { startup, config } = await local.get(['startup', 'config']);
   if (!player && startup && config) await start(config);

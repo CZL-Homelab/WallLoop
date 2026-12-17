@@ -119,8 +119,18 @@ export function togglePanel(labels) {
   shadow.append(header, section);
 
   let timer;
-  let busy = false;
+  let pendingCommand;
   let connection;
+  function clearPending() {
+    clearTimeout(pendingCommand);
+    pendingCommand = null;
+  }
+  function resetConnection() {
+    const port = connection;
+    connection = null;
+    clearPending();
+    try { port?.disconnect(); } catch { /* Already invalid after a reload. */ }
+  }
   let currentState;
   let currentPositions;
   let captureSaved = false;
@@ -201,29 +211,37 @@ export function togglePanel(labels) {
   }
 
   function connect() {
-    if (connection || !chrome.runtime?.id) return;
+    if (connection) return;
     try {
+      if (!chrome.runtime?.id) {
+        problem.textContent = labels.panelExpired;
+        return;
+      }
       const port = chrome.runtime.connect({ name: 'wallloop.panel' });
       connection = port;
-      port.onMessage.addListener(({ state, positions, done, error }) => {
+      port.onMessage.addListener(({ state, positions, done, error, stateError }) => {
         if (connection !== port) return;
         if (state) render(state);
         if (positions !== undefined && JSON.stringify(positions) !== JSON.stringify(currentPositions)) renderPositions(positions);
-        if (done || error) busy = false;
+        if (done || error) clearPending();
+        if (done && currentState) render(currentState);
         if (done === 'saveCaptures') {
           captureSaved = true;
           if (!currentPositions?.captures.length) renderPositions(currentPositions);
         }
-        if (error) problem.textContent = labels[error] || labels.failed;
+        if (error || stateError) problem.textContent = labels[error || stateError] || labels.failed;
       });
       port.onDisconnect.addListener(() => {
-        const error = chrome.runtime.lastError;
+        void chrome.runtime.lastError;
         if (connection !== port) return;
         connection = null;
-        busy = false;
-        if (error) problem.textContent = labels.failed;
+        clearPending();
+        problem.textContent = labels.panelOffline;
       });
-    } catch { problem.textContent = labels.failed; }
+    } catch {
+      resetConnection();
+      problem.textContent = labels.panelExpired;
+    }
   }
 
   let drag;
@@ -256,9 +274,7 @@ export function togglePanel(labels) {
     clearInterval(timer);
     window.removeEventListener('resize', constrain);
     window.removeEventListener('scroll', trackScroll, true);
-    connection?.disconnect();
-    connection = null;
-    busy = false;
+    resetConnection();
   }
   function trackScroll(event) {
     if (!event.isTrusted) return;
@@ -272,14 +288,19 @@ export function togglePanel(labels) {
     if (action === 'close') return hide();
     if (action === 'exportPositions') return exportPositions();
     connect();
-    if (busy || !connection) return;
+    if (pendingCommand || !connection) return;
     if (action === 'capture') captureSaved = false;
-    busy = true;
     try {
       connection.postMessage(action);
+      // A sleeping or restarted worker can lose the reply. Re-read state on
+      // a new port, never repeat a possibly successful capture or command.
+      pendingCommand = setTimeout(() => {
+        resetConnection();
+        problem.textContent = labels.panelTimeout;
+      }, 15000);
     } catch {
-      busy = false;
-      problem.textContent = labels.failed;
+      resetConnection();
+      problem.textContent = labels.panelOffline;
     }
   });
   shadow.addEventListener('keydown', event => {
@@ -300,6 +321,11 @@ export function togglePanel(labels) {
     timer = setInterval(() => {
       if (!host.matches(':popover-open')) return hide();
       if (document.hidden) return;
+      if (!chrome.runtime?.id) {
+        resetConnection();
+        problem.textContent = labels.panelExpired;
+        return;
+      }
       connect();
       if (currentState && currentState.status !== 'idle') updateClock();
     }, 1000);

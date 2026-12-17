@@ -92,7 +92,13 @@ const strings = {
   flat: ['未检测到滚动距离。若内容没有翻屏，请在高级设置中指定滚动区域。', 'No scroll range detected. Set the container under Advanced settings if needed.'],
   redirect: ['网页已跳转或无法访问。请完成登录并回到配置的看板路径，再继续。', 'Page changed or inaccessible. Sign in and return to the configured dashboard path, then resume.'],
   closed: ['播放标签页已关闭或移出窗口，轮播已停止。', 'A playback tab was closed or moved. Playback stopped.'],
-  failed: ['操作失败，请检查设置和站点权限后重试。', 'Operation failed. Check the settings and site access.'],
+  tabsBusy: ['Chrome 正忙。请松开拖动的标签页，再点继续或重试。', 'Chrome tabs are busy. Finish moving tabs, then resume or retry.'],
+  tabFailed: ['无法操作标签页。请确认窗口仍可用，再点继续或重试。', 'Cannot change tabs. Check that the window is available, then resume or retry.'],
+  storageFailed: ['无法读写本机数据。请检查可用空间，保留现有配置后再试。', 'Local storage unavailable. Check free space and keep your settings before retrying.'],
+  panelOffline: ['与扩展后台断开，正在重连。请核对状态后再试。', 'Background disconnected. Reconnecting. Check the result before retrying.'],
+  panelExpired: ['扩展已重新加载。请刷新当前网页，再点 WallLoop 图标。', 'Extension reloaded. Refresh this page and reopen WallLoop.'],
+  panelTimeout: ['后台响应超时。请核对播放或位置记录，避免重复操作。', 'Response timed out. Check playback or saved positions before trying again.'],
+  failed: ['操作未完成。请核对当前状态，再重试或打开完整配置。', 'Operation incomplete. Check the current state, then retry or open Full settings.'],
 };
 
 export const translate = (language, key) => (strings[key] || strings.failed)[language === 'zh' ? 0 : 1];
