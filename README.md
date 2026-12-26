@@ -89,7 +89,7 @@ The top stays visible for 10 seconds. The next stop uses the page default at 800
 </tr>
 </table>
 
-Change shortcuts at `chrome://extensions/shortcuts`. Pause also suspends scheduled reloads. Resuming restarts the reload intervals.
+Change shortcuts at `chrome://extensions/shortcuts`. Pause suspends the countdown, automatic retries and scheduled reloads. A page finishing its load cannot override a manual pause. Choose **Resume** or use the shortcut to continue and restart the reload intervals.
 
 <details>
 <summary><strong>Window behavior and startup</strong></summary>
@@ -100,7 +100,9 @@ Stopping or finishing a pass keeps your original tabs. Only tabs created for pla
 
 ### Recovering playback
 
-- **Chrome tabs are busy.** WallLoop retries explicitly refused tab edits three times over about a second. If switching still fails, it pauses with the target and cycle intact. Finish moving tabs and choose **Resume**, or **Start** if playback hasn't begun.
+- **Retrying automatically.** If a page loads slowly at startup or its scroll area or target appears late, WallLoop checks periodically and again as soon as the page finishes loading. The countdown starts or resumes once the view is positioned.
+- **One dashboard stays unavailable.** In a loop with multiple pages, WallLoop moves to the next page after about 30 seconds and tries the skipped page again next cycle. Single-page and one-pass playlists keep waiting. If redirected to a login screen, sign in and return to the configured dashboard path.
+- **Chrome tabs are busy.** WallLoop retries explicitly refused tab edits three times over about a second. If a switch still fails during playback, it keeps the target and retries automatically. Finish moving tabs. If playback hasn't started, choose **Start** again.
 - **Disconnected panel or timeout.** A visible panel reconnects and reads current state without replaying commands. Check the captured views before retrying. When the extension worker wakes it restores the original deadline; browser sleep can still delay playback.
 - **Updating an unpacked extension.** Save any draft and stop playback. Use **Reload** on the existing WallLoop card in `chrome://extensions`, then refresh dashboards that had an open panel. Don't uninstall: the same extension in the same profile keeps its saved playlist.
 - **Missing site access.** Review the list in **Full settings** and choose **Start** to grant the required sites. No all-sites grant is necessary.
@@ -109,7 +111,7 @@ Stopping or finishing a pass keeps your original tabs. Only tabs created for pla
 
 - **The countdown moves but the page stays still.** WallLoop looks for a large scrollable area in the main frame. If it picks the wrong one, set **Advanced settings → Scroll container selector** to the CSS selector of the element that scrolls.
 - **Panel titles are cut off.** Try **Automatic** with enough overlap to clear the sticky header. Use **Positions** to target specific headings.
-- **Charts keep reloading.** Leave the page reload interval at `0` if the dashboard refreshes itself. Otherwise, choose at least 5 seconds.
+- **Charts keep reloading.** Leave the page reload interval at `0` if the dashboard refreshes itself. Otherwise, choose at least 5 seconds. During the first 30 seconds of waiting for the current page or its elements, WallLoop skips scheduled reloads for that page. Other pages keep their own schedules.
 
 One playlist can run per profile, with up to 32 HTTP(S) pages. Cross-frame scrolling and closed shadow roots are unsupported. Sleep, browser throttling and virtualized content can affect timing and positioning.
 

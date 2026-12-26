@@ -1,9 +1,11 @@
-import { cleanUrl, dwell, initialPlaylist, limit, move, normalize, origins, parsePositions, screenCount, withCapture, writePlaylist } from './playlist.js';
+import { cleanUrl, dwell, initialPlaylist, limit, move, movePage, normalize, origins, parsePositions, playbackStatus, screenCount, withCapture, writePlaylist } from './playlist.js';
 import { positionScreen } from './scroll.js';
 import { togglePanel } from './panel.js';
 import { translate } from './strings.js';
 
 const alarm = 'wallloop.tick';
+const settleMs = 12000;
+const skipAfterMs = 30000;
 const storage = chrome.storage.session;
 const local = chrome.storage.local;
 let timer;
@@ -56,8 +58,10 @@ function enqueue(action) {
       // Re-read the last committed state, not a half-applied movement.
       const latest = (await storage.get('player')).player;
       if (latest) {
-        if (!latest.paused) pause(latest);
-        latest.problem = code;
+        retry(latest, code);
+        // An expired reload must not spin the queue if a tab query failed.
+        if (!latest.paused) latest.refreshAt = latest.refreshAt.map(at =>
+          at && at <= Date.now() ? latest.probeAt : at);
         await persist(latest);
       } else if (!player) {
         await finish(code);
@@ -70,8 +74,7 @@ function enqueue(action) {
 
 async function schedule(player, restoring = false) {
   clearTimeout(timer);
-  const times = [player.probeAt];
-  if (!player.paused) times.push(player.due, ...player.refreshAt);
+  const times = player.paused ? [] : [player.probeAt, player.due, ...player.refreshAt];
   const next = Math.min(...times.filter(Boolean));
   if (!Number.isFinite(next)) return chrome.alarms.clear(alarm).catch(() => {});
   const delay = Math.max(0, next - Date.now());
@@ -150,21 +153,35 @@ async function restoreWindow(player, restoreTab = false) {
 
 function resetProbe(player) {
   player.probeAt = null;
-  player.settleUntil = Date.now() + 12000;
+  player.waitingSince = null;
+  player.settleUntil = Date.now() + settleMs;
   player.problem = '';
 }
 
-function pause(player) {
-  player.paused = true;
-  player.remaining = player.due ? Math.max(0, player.due - Date.now()) : null;
+function holdDwell(player) {
+  if (player.due != null) player.remaining = Math.max(0, player.due - Date.now());
   player.due = null;
-  player.probeAt = null;
+}
+
+// Only an explicit toggle can pause playback. Keep a durable retry deadline
+// even if the load event is missed or the worker sleeps during a cold start.
+function retry(player, problem) {
+  player.problem = problem;
+  if (player.paused) return;
+  holdDwell(player);
+  const now = Date.now();
+  player.waitingSince ??= now;
+  const fast = now - player.waitingSince < settleMs && !['badSelector', 'badOverlap'].includes(problem);
+  player.probeAt = now + (fast ? 750 : 3000);
 }
 
 function beginDwell(player) {
-  const ms = dwell(pageAt(player), player.screen) * 1000;
-  if (player.paused) player.remaining ??= ms;
-  else player.due ??= Date.now() + ms;
+  if (player.due != null) return;
+  player.remaining ??= dwell(pageAt(player), player.screen) * 1000;
+  if (!player.paused) {
+    player.due = Date.now() + player.remaining;
+    player.remaining = null;
+  }
 }
 
 async function measure(player, tab) {
@@ -186,39 +203,39 @@ async function measure(player, tab) {
   }
 }
 
-async function show(player, activate = false) {
-  const tab = await ownedTab(player, player.page);
-  if (!tab) return finish('closed');
-  if (activate && !tab.active) {
-    try {
-      await tabEdit(() => chrome.tabs.update(tab.id, { active: true }));
-    } catch (error) {
-      if (!player.paused) pause(player);
-      player.probeAt = null;
-      player.needsActivation = true;
-      player.problem = problemCode(error);
-      return persist(player);
+async function show(player, activate = player.needsActivation) {
+  let tab;
+  try {
+    tab = await ownedTab(player, player.page);
+    if (!tab) return finish('closed');
+    if (activate && !tab.active) {
+      tab = await tabEdit(() => chrome.tabs.update(tab.id, { active: true })) ?? tab;
     }
+  } catch (error) {
+    player.needsActivation = !!activate;
+    retry(player, problemCode(error));
+    return persist(player);
   }
   delete player.needsActivation;
   const result = await measure(player, tab);
   const now = Date.now();
-  const settling = now < player.settleUntil;
   player.probeAt = null;
   if (result.error) {
-    player.problem = result.error;
-    if (settling && !['badSelector', 'badOverlap'].includes(result.error)) {
-      player.probeAt = now + 750;
-    } else {
-      if (!player.paused) pause(player);
+    retry(player, result.error);
+    // A broken page must not block the rest of a loop. A single page or
+    // one-shot playlist keeps waiting so it never silently loses content.
+    if (!player.paused && player.config.loop && player.tabs.length > 1
+      && now - player.waitingSince >= skipAfterMs) {
+      return advance(player, 1, { skipPage: true });
     }
   } else {
+    if (player.waitingSince != null) resetProbe(player);
     player.counts[player.page] = result.count;
     player.screen = result.screen;
     player.problem = result.flat ? 'flat' : '';
     beginDwell(player);
     // Re-align after delayed SPA layout, lazy panels and fullscreen resizing.
-    if (settling && !player.paused) player.probeAt = now + 2000;
+    if (now < player.settleUntil && !player.paused) player.probeAt = now + 2000;
   }
   await persist(player);
 }
@@ -268,18 +285,19 @@ async function start(raw, windowId) {
   }
 }
 
-async function advance(player, step, manual) {
+async function advance(player, step, { manual = false, skipPage = false } = {}) {
   const [active] = await chrome.tabs.query({ active: true, windowId: player.windowId });
   const activate = manual || player.tabs.includes(active?.id);
   // Recheck the height before turning a page, including dashboards that
   // grow well after their initial load.
-  if (!manual && pageAt(player).pagination === 'auto') {
+  if (!manual && !skipPage && pageAt(player).pagination === 'auto') {
     const tab = await ownedTab(player, player.page);
     if (!tab) return finish('closed');
     const current = await measure(player, tab);
     if (current.count) player.counts[player.page] = current.count;
   }
-  if (!move(player, step, manual)) return stop(player);
+  const next = skipPage ? movePage : move;
+  if (!next(player, step, manual)) return stop(player);
   player.due = null;
   player.remaining = null;
   resetProbe(player);
@@ -290,25 +308,30 @@ async function advance(player, step, manual) {
 
 function tick() {
   return enqueue(async player => {
-    if (!player) return;
+    if (!player || player.paused) return;
     const now = Date.now();
-    if (!player.paused) {
-      for (const [i, at] of player.refreshAt.entries()) {
-        if (!at || at > now) continue;
+    for (const [i, at] of player.refreshAt.entries()) {
+      if (!at || at > now) continue;
+      const page = player.config.pages[i];
+      player.refreshAt[i] = refreshTime(page);
+      // Give a slow dashboard time to render its first usable view before
+      // a short reload interval can repeatedly tear down its DOM.
+      if (i === player.page && player.waitingSince != null && now - player.waitingSince < skipAfterMs
+        && ['loading', 'noContainer', 'noTarget'].includes(player.problem)) continue;
+      try {
         const tab = await ownedTab(player, i);
         if (!tab) return finish('closed');
-        const page = player.config.pages[i];
         if (tab.status === 'complete' && matches(tab, page)) {
           await tabEdit(() => chrome.tabs.reload(tab.id));
-          if (i === player.page) {
-            resetProbe(player);
-            player.probeAt = now + 750;
-          }
+          if (i === player.page) retry(player, 'loading');
         }
-        player.refreshAt[i] = refreshTime(page);
+      } catch (error) {
+        // Retry explicit refusals sooner. A background tab error should
+        // never interrupt the current view or replay an uncertain reload.
+        if (problemCode(error) === 'tabsBusy') player.refreshAt[i] = Date.now() + 3000;
       }
-      if (player.due && player.due <= now) return advance(player, 1, false);
     }
+    if (player.due && player.due <= now) return advance(player, 1);
     if (player.probeAt && player.probeAt <= now) return show(player);
     await persist(player);
   });
@@ -322,22 +345,22 @@ async function command(player, message) {
   }
   if (!player) return;
   switch (message.type) {
-    case 'next': return advance(player, 1, true);
-    case 'previous': return advance(player, -1, true);
+    case 'next': return advance(player, 1, { manual: true });
+    case 'previous': return advance(player, -1, { manual: true });
     case 'focus':
       await tabEdit(() => chrome.tabs.update(player.tabs[player.page], { active: true }));
       return chrome.windows.update(player.windowId, { focused: true });
     case 'toggle':
       if (!player.paused) {
-        pause(player);
+        holdDwell(player);
+        player.paused = true;
+        resetProbe(player);
         return persist(player);
       }
       player.paused = false;
-      player.due = player.remaining == null ? null : Date.now() + player.remaining;
-      player.remaining = null;
       player.refreshAt = player.config.pages.map(refreshTime);
       resetProbe(player);
-      return show(player, player.needsActivation);
+      return show(player);
   }
 }
 
@@ -431,7 +454,7 @@ async function saveCurrentCaptures(sender) {
 async function toolbar(tab) {
   if (!/^https?:/.test(tab.url || '')) return openSettings(tab.windowId);
   const { language = navigator.language.startsWith('zh') ? 'zh' : 'en' } = await local.get('language');
-  const keys = ['player', 'dragPlayer', 'idle', 'paused', 'active', 'screens', 'remaining',
+  const keys = ['player', 'dragPlayer', 'idle', 'paused', 'active', 'retrying', 'screens', 'remaining',
     'play', 'previous', 'next', 'pause', 'resume', 'toggle', 'focus', 'stop', 'settings', 'addCurrent',
     'capture', 'saveCaptures', 'positionDetails', 'exportPositions', 'captureSummary', 'captureMetrics',
     'captureScope', 'capturePending', 'saved', ...problems];
@@ -450,7 +473,7 @@ async function panelState() {
   if (!player) return { status: 'idle', canStart: !!(await local.get('config')).config, problem };
   // The page overlay only needs progress and status, without playlist data.
   return {
-    status: player.paused ? 'paused' : 'active', problem: player.problem,
+    status: playbackStatus(player), problem: player.problem,
     due: player.due, remaining: player.remaining,
     page: player.page + 1, pages: player.config.pages.length,
     screen: player.screen + 1, screens: player.counts[player.page],
@@ -527,10 +550,10 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   return true;
 });
 chrome.tabs.onUpdated.addListener((id, change) => {
-  if (change.status !== 'complete') return;
+  if (change.status !== 'complete' && change.status !== 'loading') return;
   enqueue(async player => {
     if (!player || player.paused || id !== player.tabs[player.page]) return;
-    resetProbe(player);
+    if (change.status === 'complete' && player.waitingSince == null) resetProbe(player);
     await show(player);
   });
 });

@@ -97,7 +97,7 @@ async function editorTest() {
   } finally { await context.close(); }
 }
 
-async function playbackTest() {
+async function preparePlayback() {
   // Headless Chromium cannot answer the optional permission prompt. Grant
   // only the local fixture in an isolated test copy, never the source tree.
   await cp('extension', folder, { recursive: true });
@@ -112,6 +112,141 @@ async function playbackTest() {
     globalThis.testToolbar = toolbar;
     chrome.runtime.onConnect.addListener(port => { globalThis.testPort = port; });
   `);
+}
+
+async function slowStartTest() {
+  const { context, ui } = await launch(folder);
+  const state = () => ui.evaluate(async () => (await chrome.storage.session.get('player')).player);
+  const send = (type, config) => ui.evaluate(message => chrome.runtime.sendMessage(message), { type, config });
+  const config = { fullscreen: false, pages: [
+    { url: origin + '/a', pagination: 'fixed', count: 4, durationPerPage: 2 },
+    { url: origin + '/b' },
+  ] };
+  const tab = await context.newPage();
+  // Keep a real tab in "loading" even though its dashboard is already visible.
+  const hold = async () => {
+    const { promise, resolve } = Promise.withResolvers();
+    await tab.route('**/slow.png', async route => {
+      await promise;
+      await route.fulfill({ status: 204 });
+    }, { times: 1 });
+    await tab.route(origin + '/a', async route => {
+      const response = await route.fetch();
+      await route.fulfill({ response, body: await response.text() + '<img src="/slow.png">' });
+    }, { times: 1 });
+    await tab.goto(origin + '/a', { waitUntil: 'domcontentloaded' });
+    return resolve;
+  };
+  try {
+    const release = await hold();
+    await send('start', config);
+    const initial = await state();
+    assert.equal(initial.problem, 'loading');
+    await delay(13500);
+    const pending = await state();
+    assert.equal(await ui.innerText('#status'), 'Retrying automatically');
+    assert.equal((await ui.innerText('[data-command=toggle]')).trim(), 'Pause');
+    const releasedAt = Date.now();
+    release();
+    await tab.waitForLoadState('load');
+    await until(async () => {
+      const p = await state();
+      return !p.paused && !p.problem && p.page === 0 && p.screen === 0 && p.due > Date.now();
+    }, 'A completed cold start stayed stuck after the old 12s timeout: ' +
+      JSON.stringify({ paused: pending.paused, problem: pending.problem, probeAt: pending.probeAt }), 4000);
+    assert.ok(!pending.paused && pending.probeAt && !pending.due);
+    assert.ok((await state()).due >= releasedAt + 2000, 'Loading consumed the first dwell');
+    assert.deepEqual((await state()).tabs, initial.tabs);
+    await until(async () => (await state()).screen === 1, 'Recovered playback did not advance');
+    await send('stop');
+
+    const complete = await hold();
+    await send('start', config);
+    assert.equal((await state()).problem, 'loading');
+    await send('toggle');
+    complete();
+    await tab.waitForLoadState('load');
+    await delay(1100);
+    const paused = await state();
+    assert.ok(paused.paused && !paused.due && !paused.probeAt);
+    assert.equal(paused.problem, '');
+    assert.equal(await ui.innerText('#status'), 'Paused');
+    assert.equal(await ui.evaluate(async () => !!await chrome.alarms.get('wallloop.tick')), false);
+    await send('toggle');
+    await until(async () => (await state()).due, 'Explicit resume after loading failed');
+    await send('stop');
+    console.log('Cold start over 12s, automatic recovery and explicit pause during loading passed.');
+  } finally { await context.close(); }
+}
+
+async function delayedLayoutTest() {
+  const { context, ui } = await launch(folder);
+  const state = () => ui.evaluate(async () => (await chrome.storage.session.get('player')).player);
+  const send = (type, config) => ui.evaluate(message => chrome.runtime.sendMessage(message), { type, config });
+  const first = { url: origin + '/a', pagination: 'manual', positions: '#late\n#panel-2' };
+  const second = { url: origin + '/b', pagination: 'fixed', count: 1, durationPerPage: 2 };
+  // Age just the persisted wait. Let the normal timer run without firing a
+  // load event or bypassing the worker's queue, tab checks or navigation.
+  const ageWait = () => ui.evaluate(async () => {
+    const { player } = await chrome.storage.session.get('player');
+    player.waitingSince = Date.now() - 31000;
+    player.settleUntil = Date.now() - 1000;
+    await chrome.storage.session.set({ player });
+    return player.probeAt;
+  });
+  try {
+    const tab = await context.newPage();
+    await tab.goto(first.url);
+    const background = await context.newPage();
+    await background.goto(second.url);
+    const loadedAt = page => page.evaluate(() => performance.timeOrigin);
+    const [visibleLoad, backgroundLoad] = await Promise.all([loadedAt(tab), loadedAt(background)]);
+    await send('start', { fullscreen: false, pages: [first, second].map(page => ({ ...page, refreshInterval: 5 })) });
+    await until(async () => {
+      try { return await loadedAt(background) > backgroundLoad; } catch { return false; }
+    }, 'A missing target blocked another dashboard’s scheduled reload');
+    assert.equal(await loadedAt(tab), visibleLoad, 'A scheduled reload interrupted the pending layout');
+    assert.equal((await state()).problem, 'noTarget');
+    await send('stop');
+    await background.close();
+
+    await send('start', { fullscreen: false, pages: [first, second] });
+    const initial = await state();
+    assert.equal(initial.problem, 'noTarget');
+    await ageWait();
+    await until(async () => {
+      const p = await state();
+      return p?.page === 1 && p.cycle === 1 && p.due && !p.problem;
+    }, 'A missing target blocked the rest of the loop');
+    await tab.evaluate(() => { document.querySelector('#panel-3').id = 'late'; });
+    await until(async () => {
+      const p = await state();
+      return p?.page === 0 && p.cycle === 2 && p.screen === 0 && p.due && !p.problem;
+    }, 'A skipped dashboard did not rejoin the next loop');
+    assert.deepEqual((await state()).tabs, initial.tabs);
+    assert.ok(await tab.evaluate(() => scrollY === 2 * innerHeight));
+    await send('stop');
+
+    for (const [loop, pages] of [[true, [first]], [false, [first, second]]]) {
+      await tab.evaluate(() => { document.querySelector('#late').id = 'panel-3'; });
+      await send('start', { fullscreen: false, loop, pages });
+      assert.equal((await state()).problem, 'noTarget');
+      const probe = await ageWait();
+      await until(async () => (await state()).probeAt > probe, 'A long wait lost its fallback timer');
+      const waiting = await state();
+      assert.ok(!waiting.paused && !waiting.due && waiting.page === 0 && waiting.cycle === 1);
+      await tab.evaluate(() => { document.querySelector('#panel-3').id = 'late'; });
+      await until(async () => {
+        const p = await state();
+        return p.page === 0 && p.screen === 0 && !p.problem && p.due && !p.paused;
+      }, 'A late DOM target without a new load event did not resume playback');
+      await send('stop');
+    }
+    console.log('Skipping a stalled page, retrying next cycle and late DOM recovery without load events passed.');
+  } finally { await context.close(); }
+}
+
+async function playbackTest() {
   const { context, ui } = await launch(folder);
   const state = () => ui.evaluate(async () => (await chrome.storage.session.get('player')).player);
   const command = name => ui.locator('[data-command=' + name + ']').evaluate(button => button.click());
@@ -368,8 +503,8 @@ async function toolbarTest() {
       });
       return control;
     };
-    const alert = async () => (await inspect.send('DOM.getOuterHTML', {
-      nodeId: await shadowNode('[role="alert"]'),
+    const panelHTML = async role => (await inspect.send('DOM.getOuterHTML', {
+      nodeId: await shadowNode('[role="' + role + '"]'),
     })).outerHTML;
     const click = async (key, page = tab, protocol = inspect) => {
       const control = await shadowNode('[data-control="' + key + '"]', protocol);
@@ -477,22 +612,23 @@ async function toolbarTest() {
       const { player, problem } = await session();
       return player?.due || problem;
     }, 'Play never settled after a temporary tab lock');
-    assert.ok((await state())?.due, 'Play was lost after a temporary tab lock: ' + await alert());
+    assert.ok((await state())?.due, 'Play was lost after a temporary tab lock: ' + await panelHTML('alert'));
     assert.equal((await state()).createdTabs.length, 1);
     assert.equal(context.pages().length, countBeforeCapture + 1);
     // No button press: let the first dwell expire while Chrome refuses
     // activation and the floating panel loses its background connection.
-    await block('update', 4);
+    await block('update', 8);
     await worker.evaluate(() => globalThis.testPort.disconnect());
-    await until(async () => (await state())?.paused, 'An automatic transition lost the running session');
-    assert.equal((await state()).problem, 'tabsBusy');
-    await until(async () => (await alert()).includes('busy'), 'The panel did not explain how to recover');
-    await click('toggle');
+    await until(async () => (await state())?.problem === 'tabsBusy', 'A blocked transition lost the running session');
+    const pending = await state();
+    assert.ok(!pending.paused && pending.needsActivation && pending.probeAt && !pending.due);
+    await until(async () => (await panelHTML('alert')).includes('busy')
+      && (await panelHTML('status')).includes('Retrying automatically'), 'The panel did not show automatic recovery');
     await until(async () => {
       const p = await state();
       return p?.page === 1 && p.due && !p.paused && !p.problem
         && await ui.evaluate(async id => (await chrome.tabs.get(id)).active, p.tabs[1]);
-    }, 'Resume did not activate the pending dashboard');
+    }, 'A pending dashboard did not activate automatically');
     await block('update', 1);
     await until(async () => {
       const p = await state();
@@ -536,7 +672,7 @@ async function toolbarTest() {
     await setConfig(config);
     console.log('Real MV3 worker stop, wake and automatic progression at the saved deadline passed.');
     assert.deepEqual((await getLocal()).config, config);
-    console.log('Floating play, automatic tab contention, panel reconnect, paused retry, grant check and draft-editor stop passed.');
+    console.log('Floating play, automatic tab recovery, panel reconnect, grant check and draft-editor stop passed.');
     await click('close');
     await panel.waitFor({ state: 'hidden', timeout: 5000 });
 
@@ -584,6 +720,9 @@ async function toolbarTest() {
 }
 
 try {
+  await preparePlayback();
+  await slowStartTest();
+  await delayedLayoutTest();
   await editorTest();
   await playbackTest();
   await pickerTest();

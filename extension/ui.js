@@ -1,4 +1,4 @@
-import { blankPage, cleanUrl, initialPlaylist, limit, maxPositions, normalize, origins, parsePositions, positionLines, screenCount, withCapture, writePlaylist } from './playlist.js';
+import { blankPage, cleanUrl, initialPlaylist, limit, maxPositions, normalize, origins, parsePositions, playbackStatus, positionLines, screenCount, withCapture, writePlaylist } from './playlist.js';
 import { positionScreen } from './scroll.js';
 import { translate } from './strings.js';
 import { icon } from './icons.js';
@@ -206,7 +206,7 @@ function render() {
     if (mode === 'manual') renderPositions(card);
     else card.querySelector('[data-do=pick] span').textContent = t('pick');
   });
-  $('#status').textContent = t(player ? player.paused ? 'paused' : 'active' : 'preview');
+  $('#status').textContent = t(player ? playbackStatus(player) : 'preview');
   $('#status').className = player ? player.paused ? 'paused' : 'playing' : '';
   $('#cycle').textContent = player ? t('cycle') + ' ' + player.cycle : '';
   $('#play').hidden = !!player;

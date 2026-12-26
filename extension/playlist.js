@@ -136,12 +136,21 @@ export function dwell(page, screen) {
   return position?.duration ?? page.durationPerPage;
 }
 
+export function playbackStatus(player) {
+  if (player.paused) return 'paused';
+  return player.waitingSince != null ? 'retrying' : 'active';
+}
+
 export function move(state, step, manual = false) {
   const next = state.screen + step;
   if (next >= 0 && next < state.counts[state.page]) {
     state.screen = next;
     return true;
   }
+  return movePage(state, step, manual);
+}
+
+export function movePage(state, step, manual = false) {
   const length = state.counts.length;
   const page = state.page + step;
   if (page >= length || page < 0) {
